@@ -9,6 +9,26 @@ from unittest.mock import MagicMock, Mock, patch
 MODULE = "barriofarma_app.barriofarma_app.utils.permissions.setup_permissions"
 
 
+def _get_value_for_docperm(custom, is_submittable, custom_docperm_name=None, opposite_name=None):
+	"""Imita frappe.db.get_value para set_docperm en 16.54.
+
+	El grant borra primero la fila if_owner opuesta y despues lee custom / is_submittable.
+	"""
+
+	def get_value(doctype, filters=None, fieldname="name", *args, **kwargs):
+		if doctype == "DocType" and fieldname == "custom":
+			return custom
+		if doctype == "DocType" and fieldname == "is_submittable":
+			return is_submittable
+		if doctype == "Custom DocPerm" and isinstance(filters, dict):
+			if filters.get("if_owner"):
+				return opposite_name
+			return custom_docperm_name
+		return None
+
+	return get_value
+
+
 class TestSetupPermissionsCustomDocperm(unittest.TestCase):
 	@patch(f"{MODULE}.frappe.db.commit")
 	@patch(f"{MODULE}.frappe.get_doc")
@@ -21,7 +41,7 @@ class TestSetupPermissionsCustomDocperm(unittest.TestCase):
 		from barriofarma_app.barriofarma_app.utils.permissions.setup_permissions import set_docperm
 
 		mock_exists.return_value = True
-		mock_get_value.side_effect = [1, 0, None]
+		mock_get_value.side_effect = _get_value_for_docperm(custom=0, is_submittable=1)
 		mock_cdp = MagicMock()
 		mock_get_doc.return_value = mock_cdp
 
@@ -43,20 +63,14 @@ class TestSetupPermissionsCustomDocperm(unittest.TestCase):
 		from barriofarma_app.barriofarma_app.utils.permissions.setup_permissions import set_docperm
 
 		mock_exists.return_value = True
-		mock_get_value.side_effect = lambda dt, name, field=None, **kwargs: {
-			("DocType", "Purchase Order", "custom"): 0,
-			("DocType", "Purchase Order", "is_submittable"): 1,
-		}.get((dt, name, field))
+		mock_get_value.side_effect = _get_value_for_docperm(
+			custom=0, is_submittable=1, custom_docperm_name="CDP-001"
+		)
 
 		mock_cdp = MagicMock()
 		mock_get_doc.return_value = mock_cdp
 
-		with patch(f"{MODULE}.frappe.db.get_value", side_effect=[
-			0,  # custom
-			1,  # is_submittable
-			"CDP-001",  # existing Custom DocPerm name
-		]):
-			result = set_docperm("Purchase Order", "Farmacéutico", ["R", "W", "C", "S"])
+		result = set_docperm("Purchase Order", "Farmacéutico", ["R", "W", "C", "S"])
 
 		self.assertTrue(result)
 		mock_cdp.save.assert_called_once_with(ignore_permissions=True)
@@ -114,16 +128,9 @@ class TestSetupPermissionsCustomDocperm(unittest.TestCase):
 		mock_cdp = MagicMock()
 		mock_get_doc.return_value = mock_cdp
 
-		def get_value_side_effect(doctype, filters=None, fieldname=None):
-			if doctype == "DocType" and fieldname == "custom":
-				return 0
-			if doctype == "DocType" and fieldname == "is_submittable":
-				return 0
-			if doctype == "Custom DocPerm":
-				return "CDP-001"
-			return None
-
-		mock_get_value.side_effect = get_value_side_effect
+		mock_get_value.side_effect = _get_value_for_docperm(
+			custom=0, is_submittable=0, custom_docperm_name="CDP-001"
+		)
 
 		perms = ["R", "W"]
 		self.assertTrue(set_docperm("Item", "Bodeguero", perms))
@@ -150,10 +157,7 @@ class TestSetupPermissionsCustomDocperm(unittest.TestCase):
 		from barriofarma_app.barriofarma_app.utils.permissions.setup_permissions import set_docperm
 
 		mock_exists.return_value = True
-		mock_get_value.side_effect = lambda dt, name, field=None: {
-			("DocType", "Custom Test Doc", "custom"): 1,
-			("DocType", "Custom Test Doc", "is_submittable"): 0,
-		}.get((dt, name, field))
+		mock_get_value.side_effect = _get_value_for_docperm(custom=1, is_submittable=0)
 
 		mock_doctype_doc = MagicMock()
 		mock_doctype_doc.permissions = []

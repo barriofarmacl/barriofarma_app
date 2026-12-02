@@ -3,6 +3,7 @@
 
 import unittest
 from datetime import datetime
+from unittest.mock import patch
 
 from frappe.utils import add_to_date, get_datetime
 
@@ -62,10 +63,10 @@ class TestPosHourlyKpi(unittest.TestCase):
 		self.assertIsNone(_normalize_card_filters("null"))
 
 	def test_resolve_pos_company_global_fallback(self):
-		with unittest.mock.patch(
+		with patch(
 			"barriofarma_app.barriofarma_app.utils.dashboard.pos_hourly_kpi.frappe.defaults.get_user_default",
 			return_value=None,
-		), unittest.mock.patch(
+		), patch(
 			"barriofarma_app.barriofarma_app.utils.dashboard.pos_hourly_kpi.frappe.defaults.get_global_default",
 			return_value="Barriofarma",
 		):
@@ -79,7 +80,7 @@ class TestPosHourlyKpi(unittest.TestCase):
 
 		self.assertEqual(_currency_card_value(43859.99), {"value": 43859.99, "fieldtype": "Currency"})
 
-		with unittest.mock.patch(
+		with patch(
 			"barriofarma_app.barriofarma_app.utils.dashboard.pos_hourly_kpi.resolve_pos_company",
 			return_value=None,
 		):

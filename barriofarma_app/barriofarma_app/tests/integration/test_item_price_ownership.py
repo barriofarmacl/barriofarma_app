@@ -43,7 +43,12 @@ def _ensure_user(email, roles):
             user.append("roles", {"role": role})
 
     user.flags.ignore_permissions = True
-    user.save(ignore_permissions=True)
+    # Epic 8.2 crea decenas de usuarios en la misma hora y dispara throttle_user_creation.
+    frappe.flags.in_import = True
+    try:
+        user.save(ignore_permissions=True)
+    finally:
+        frappe.flags.in_import = False
     frappe.db.commit()
     return user
 

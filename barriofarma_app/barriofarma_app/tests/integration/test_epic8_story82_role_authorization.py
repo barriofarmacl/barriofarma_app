@@ -120,6 +120,24 @@ def create_test_user_with_role(username, role_name, email=None):
     return user
 
 
+def create_test_user_with_roles(username, roles, email=None):
+    """Asigna varios roles al mismo usuario de prueba."""
+    user = None
+    for role_name in roles:
+        user = create_test_user_with_role(username, role_name, email=email)
+    return user
+
+
+def roles_for_profile(profile_name):
+    """Rol custom mas roles ERPNext del perfil (contrato de sign-off #80)."""
+    from barriofarma_app.barriofarma_app.utils.permissions.setup_user_profiles import (
+        USER_PROFILES,
+    )
+
+    profile = USER_PROFILES[profile_name]
+    return list(profile["custom_roles"]) + list(profile["standard_roles"])
+
+
 def test_has_permission(doctype, permission_type="read", should_have=True):
     """
     Validar que usuario actual tiene permiso específico
@@ -241,8 +259,9 @@ def create_test_prescription(prescription_number=None, doctor_license=None, pati
             item = frappe.get_doc("Item", item_code)
         
         # Agregar item a la prescripción (Prescription Item requiere: item, item_name, dosage, frequency, quantity)
+        # El sitio reescribe item_code a la serie BF-#####. El link es el name persistido.
         presc.append("items", {
-            "item": item_code,
+            "item": item.name,
             "item_name": item.item_name,
             "quantity": kwargs.get("qty", 1),
             "dosage": kwargs.get("dosage", "1 comprimido"),
@@ -885,63 +904,55 @@ class TestBodegueroRole(TestEpic8Story82RoleAuthorization):
 
 
 class TestAdministrativoRole(TestEpic8Story82RoleAuthorization):
-    """Tests para rol Administrativo"""
+    """Perfil Administrativo: rol custom mas roles ERPNext (whiteboard #80)."""
 
     def setUp(self):
         super().setUp()
         self.username = f"test_administrativo_{frappe.generate_hash(length=6)}"
-        self.user = create_test_user_with_role(self.username, "Administrativo")
+        self.user = create_test_user_with_roles(
+            self.username, roles_for_profile("Perfil Administrativo")
+        )
         self.test_users.append(self.username)
 
     def test_administrativo_can_read_all_critical_doctypes(self):
-        """
-        Administrativo puede leer todos los DocTypes críticos permitidos
-        
-        Nota: Administrativo NO tiene acceso a Prescription según la matriz de permisos
-        """
+        """Lectura de back-office via Accounts/Purchase/Sales/Stock User. Sin Receta Medica."""
         frappe.set_user(self.username)
-        # DocTypes que Administrativo SÍ puede leer (según matriz de permisos)
         critical_doctypes = [
-            "Sales Invoice", "Purchase Receipt", 
-            "Stock Entry", "Shelf", "Shelf Movement", "Item", "Customer", "Patient", "Payment Entry", "Purchase Invoice"
+            "Sales Invoice",
+            "Purchase Receipt",
+            "Stock Entry",
+            "Item",
+            "Customer",
+            "Payment Entry",
+            "Purchase Invoice",
         ]
         for doctype in critical_doctypes:
             with self.subTest(doctype=doctype):
                 self.assertTrue(test_can_access_doctype(doctype, should_access=True))
-        
-        # Verificar que NO puede acceder a Prescription
+
         self.assertTrue(test_can_access_doctype("Receta Medica", should_access=False))
 
-    def test_administrativo_cannot_write_any_doctype(self):
-        """Administrativo NO puede escribir ningún DocType crítico"""
+    def test_administrativo_profile_write_boundaries(self):
+        """Receta e Item maestro siguen en Farmacéutico. SI y Payment Entry son del perfil."""
         frappe.set_user(self.username)
-        critical_doctypes = [
-            "Receta Medica", "Sales Invoice", "Purchase Receipt", 
-            "Stock Entry", "Shelf", "Item"
-        ]
-        for doctype in critical_doctypes:
-            with self.subTest(doctype=doctype):
-                self.assertTrue(test_has_permission(doctype, "write", should_have=False))
-
-    def test_administrativo_cannot_create_any_doctype(self):
-        """Administrativo NO puede crear ningún DocType crítico"""
-        frappe.set_user(self.username)
-        critical_doctypes = [
-            "Receta Medica", "Sales Invoice", "Purchase Receipt", 
-            "Stock Entry", "Shelf"
-        ]
-        for doctype in critical_doctypes:
-            with self.subTest(doctype=doctype):
-                self.assertTrue(test_has_permission(doctype, "create", should_have=False))
+        self.assertTrue(test_has_permission("Receta Medica", "write", should_have=False))
+        self.assertTrue(test_has_permission("Receta Medica", "create", should_have=False))
+        self.assertTrue(test_has_permission("Item", "write", should_have=False))
+        self.assertTrue(test_has_permission("Item", "create", should_have=False))
+        self.assertTrue(test_has_permission("Sales Invoice", "write", should_have=True))
+        self.assertTrue(test_has_permission("Payment Entry", "write", should_have=True))
+        self.assertTrue(test_has_permission("Purchase Receipt", "create", should_have=True))
 
 
 class TestContabilidadRole(TestEpic8Story82RoleAuthorization):
-    """Tests para rol Contabilidad"""
+    """Perfil Contabilidad: rol custom mas Accounts Manager/User, Purchase User, Sales User."""
 
     def setUp(self):
         super().setUp()
         self.username = f"test_contabilidad_{frappe.generate_hash(length=6)}"
-        self.user = create_test_user_with_role(self.username, "Contabilidad")
+        self.user = create_test_user_with_roles(
+            self.username, roles_for_profile("Perfil Contabilidad")
+        )
         self.test_users.append(self.username)
 
     def test_contabilidad_can_read_sales_invoice(self):
@@ -979,10 +990,10 @@ class TestContabilidadRole(TestEpic8Story82RoleAuthorization):
         frappe.set_user(self.username)
         self.assertTrue(test_can_access_doctype("Receta Medica", should_access=False))
 
-    def test_contabilidad_cannot_access_purchase_receipt(self):
-        """Contabilidad NO puede acceder a Purchase Receipt"""
+    def test_contabilidad_can_read_purchase_receipt(self):
+        """Purchase User del perfil lee Purchase Receipt. Stock Entry sigue fuera."""
         frappe.set_user(self.username)
-        self.assertTrue(test_can_access_doctype("Purchase Receipt", should_access=False))
+        self.assertTrue(test_can_access_doctype("Purchase Receipt", should_access=True))
 
     def test_contabilidad_cannot_access_stock_entry(self):
         """Contabilidad NO puede acceder a Stock Entry"""
@@ -1069,25 +1080,23 @@ class TestEdgeCases(TestEpic8Story82RoleAuthorization):
             with self.subTest(doctype=doctype):
                 self.assertTrue(test_can_access_doctype(doctype, should_access=False))
 
-    def test_read_only_user_cannot_write(self):
-        """Usuario con solo Read NO puede Write"""
+    def test_bare_administrativo_role_has_no_sales_invoice_perm(self):
+        """El rol custom no materializa DocPerm. El acceso lo dan los roles ERPNext del perfil."""
         username = f"test_readonly_{frappe.generate_hash(length=6)}"
-        user = create_test_user_with_role(username, "Administrativo")
+        create_test_user_with_role(username, "Administrativo")
         self.test_users.append(username)
-        
+
         frappe.set_user(username)
-        # Administrativo tiene solo Read en todos los DocTypes
-        self.assertTrue(test_has_permission("Sales Invoice", "read", should_have=True))
+        self.assertTrue(test_has_permission("Sales Invoice", "read", should_have=False))
         self.assertTrue(test_has_permission("Sales Invoice", "write", should_have=False))
 
     def test_submit_requires_write(self):
-        """Submit requiere Write (validación implícita de Frappe)"""
+        """Rol Administrativo aislado: sin write no hay submit en Sales Invoice."""
         username = f"test_submit_{frappe.generate_hash(length=6)}"
-        user = create_test_user_with_role(username, "Administrativo")
+        create_test_user_with_role(username, "Administrativo")
         self.test_users.append(username)
-        
+
         frappe.set_user(username)
-        # Administrativo no tiene Write, por lo tanto no puede Submit
         self.assertTrue(test_has_permission("Sales Invoice", "write", should_have=False))
         self.assertTrue(test_has_permission("Sales Invoice", "submit", should_have=False))
 

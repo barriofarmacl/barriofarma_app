@@ -11,14 +11,12 @@ from barriofarma_app.barriofarma_app.api.pos_past_orders import (
 	_apply_pos_profile,
 	get_past_order_list,
 )
-from barriofarma_app.barriofarma_app.utils.setup.warehouse_fulfillment_constants import (
-	POS_PROFILE_REPARTO_NAME,
-)
 from erpnext.selling.page.point_of_sale.point_of_sale import get_invoice_filters
 
 
 class TestPosPastOrderFilter(FrappeTestCase):
 	ROJAS_PROFILE = "Caja Rojas 1"
+	REPARTO_PROFILE = "POS Reparto - BF"  # canal reparto, whiteboard #88
 
 	def test_apply_pos_profile_adds_filter_for_pos_invoice(self):
 		base = get_invoice_filters("POS Invoice", "Draft")
@@ -33,8 +31,8 @@ class TestPosPastOrderFilter(FrappeTestCase):
 	def test_past_orders_scoped_to_active_profile(self):
 		if not frappe.db.exists("POS Profile", self.ROJAS_PROFILE):
 			self.skipTest(f"POS Profile {self.ROJAS_PROFILE} not on site")
-		if not frappe.db.exists("POS Profile", POS_PROFILE_REPARTO_NAME):
-			self.skipTest(f"POS Profile {POS_PROFILE_REPARTO_NAME} not on site")
+		if not frappe.db.exists("POS Profile", self.REPARTO_PROFILE):
+			self.skipTest(f"POS Profile {self.REPARTO_PROFILE} not on site")
 
 		rojas_invoice = frappe.db.get_value(
 			"POS Invoice",
@@ -45,7 +43,7 @@ class TestPosPastOrderFilter(FrappeTestCase):
 			self.skipTest("No draft POS Invoice for Caja Rojas 1 on site")
 
 		reparto_results = get_past_order_list(
-			search_term="", status="Draft", pos_profile=POS_PROFILE_REPARTO_NAME
+			search_term="", status="Draft", pos_profile=self.REPARTO_PROFILE
 		)
 		reparto_names = {row["name"] for row in reparto_results}
 		self.assertNotIn(rojas_invoice, reparto_names)

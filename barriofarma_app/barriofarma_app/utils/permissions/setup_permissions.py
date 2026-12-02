@@ -608,6 +608,16 @@ PERMISSIONS_MATRIX = {
         "Contabilidad": ["R"],
         "Informática": ["R", "W", "C", "D", "S", "X"]
     },
+    # Frappe 16.54: get_allowed_report_names exige read del DocType Report
+    # antes de mirar Has Role. Tablero Compras: Farmacéutico e Informática.
+    "Report": {
+        "Farmacéutico": ["R"],
+        "Auxiliar": [],
+        "Bodeguero": [],
+        "Administrativo": [],
+        "Contabilidad": [],
+        "Informática": ["R"],
+    },
 }
 
 

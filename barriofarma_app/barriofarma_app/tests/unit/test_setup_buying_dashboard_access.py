@@ -17,6 +17,16 @@ class TestSetupBuyingDashboardAccess(unittest.TestCase):
 		self.assertIn("Informática", BUYING_DASHBOARD_ROLES)
 		self.assertNotIn("Auxiliar", BUYING_DASHBOARD_ROLES)
 
+	def test_report_doctype_read_for_buying_dashboard_roles(self):
+		"""Issue whiteboard #80: sin read de Report, get_allowed_report_names vuelve vacio."""
+		from barriofarma_app.barriofarma_app.utils.permissions.setup_permissions import (
+			get_doctype_permissions,
+		)
+
+		self.assertEqual(get_doctype_permissions("Report", "Farmacéutico"), ["R"])
+		self.assertEqual(get_doctype_permissions("Report", "Informática"), ["R"])
+		self.assertEqual(get_doctype_permissions("Report", "Auxiliar"), [])
+
 	@patch(f"{MODULE}._clear_report_role_cache")
 	@patch(f"{MODULE}._ensure_report_roles")
 	@patch(f"{MODULE}.frappe")
