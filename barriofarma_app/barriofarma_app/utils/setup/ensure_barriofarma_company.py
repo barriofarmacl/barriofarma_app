@@ -37,6 +37,7 @@ def ensure_barriofarma_company():
 		return {"created": False, "company": COMPANY_NAME}
 
 	ensure_transit_warehouse_type()
+	restore_tax_setup = _disable_erpnext_country_tax_template()
 	frappe.local.flags.allow_unverified_charts = True
 	try:
 		company = frappe.get_doc(
@@ -54,6 +55,9 @@ def ensure_barriofarma_company():
 		company.insert(ignore_permissions=True)
 	finally:
 		frappe.local.flags.allow_unverified_charts = False
+		if restore_tax_setup:
+			module, original = restore_tax_setup
+			module.setup_taxes_and_charges = original
 
 	frappe.db.commit()
 	return {"created": True, "company": company.name}
@@ -74,6 +78,26 @@ def ensure_transit_warehouse_type():
 	return {"created": True, "warehouse_type": warehouse_type.name}
 
 
+def _disable_erpnext_country_tax_template():
+	"""El plan de Chile no tiene el grupo Duties and Taxes que el wizard busca.
+
+	``setup_taxes_and_charges`` revienta con IndexError. La plantilla Chile Tax
+	la escribe ``ensure_barriofarma_chile_tax``.
+	"""
+	try:
+		from erpnext.setup.doctype.company import company as company_module
+	except ImportError:
+		return None
+
+	original = company_module.setup_taxes_and_charges
+
+	def _skip(company_name, country):
+		return None
+
+	company_module.setup_taxes_and_charges = _skip
+	return company_module, original
+
+
 def ensure_barriofarma_warehouse():
 	"""Almacen de sala. El name de ERPNext queda ``Sala de Ventas - BF``."""
 	if not frappe.db.exists("Company", COMPANY_NAME):
@@ -88,6 +112,7 @@ def ensure_barriofarma_warehouse():
 			"company": COMPANY_NAME,
 		}
 	)
+	warehouse.flags.ignore_inventory_account_validation = True
 	warehouse.insert(ignore_permissions=True)
 	frappe.db.commit()
 	return {"created": True, "warehouse": warehouse.name}

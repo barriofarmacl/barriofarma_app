@@ -65,6 +65,12 @@ class TestEnsureBarriofarmaDefaults(unittest.TestCase):
 		)
 		doc = MagicMock()
 		doc.name = WAREHOUSE_DOCNAME
+
+		def _insert(ignore_permissions=False):
+			self.assertTrue(ignore_permissions)
+			self.assertTrue(doc.flags.ignore_inventory_account_validation)
+
+		doc.insert.side_effect = _insert
 		mock_frappe.get_doc.return_value = doc
 
 		result = ensure_barriofarma_warehouse()
