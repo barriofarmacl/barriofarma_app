@@ -1,0 +1,212 @@
+# -*- coding: utf-8 -*-
+# Copyright (c) 2026, Barrio Farma and Contributors
+# See license.txt
+
+"""Company operativa Barriofarma, sin el setup wizard de ERPNext.
+
+El wizard llama a ``setup_complete()`` y siembra cargos, etapas de venta y
+clientes de muestra. Estas funciones insertan solo la Company, el año
+fiscal calendario, el almacen de sala, las listas Standard Buying y
+Standard Selling, y la plantilla Chile Tax.
+"""
+
+import frappe
+
+COMPANY_NAME = "Barriofarma"
+COMPANY_ABBR = "BF"
+CHART_OF_ACCOUNTS = "Chile - Plan de Cuentas"
+WAREHOUSE_NAME = "Sala de Ventas"
+WAREHOUSE_DOCNAME = f"{WAREHOUSE_NAME} - {COMPANY_ABBR}"
+SELLING_PRICE_LIST = "Standard Selling"
+BUYING_PRICE_LIST = "Standard Buying"
+TAX_TEMPLATE_TITLE = "Chile Tax"
+TAX_TEMPLATE_NAME = f"{TAX_TEMPLATE_TITLE} - {COMPANY_ABBR}"
+IVA_ACCOUNT_NAME = "Impuestos por Pagar / IVA a Pagar"
+IVA_DESCRIPTION = "IVA 19%"
+IVA_RATE = 19
+
+
+def ensure_barriofarma_company():
+	"""Idempotente. La segunda llamada no inserta otra Company.
+
+	El plan ``Chile - Plan de Cuentas`` vive en la carpeta unverified de
+	ERPNext. ``allow_unverified_charts`` se prende solo durante el insert.
+	"""
+	if frappe.db.exists("Company", COMPANY_NAME):
+		return {"created": False, "company": COMPANY_NAME}
+
+	frappe.local.flags.allow_unverified_charts = True
+	try:
+		company = frappe.get_doc(
+			{
+				"doctype": "Company",
+				"company_name": COMPANY_NAME,
+				"abbr": COMPANY_ABBR,
+				"default_currency": "CLP",
+				"country": "Chile",
+				"create_chart_of_accounts_based_on": "Standard Template",
+				"chart_of_accounts": CHART_OF_ACCOUNTS,
+				"enable_perpetual_inventory": 1,
+			}
+		)
+		company.insert(ignore_permissions=True)
+	finally:
+		frappe.local.flags.allow_unverified_charts = False
+
+	frappe.db.commit()
+	return {"created": True, "company": company.name}
+
+
+def ensure_barriofarma_warehouse():
+	"""Almacen de sala. El name de ERPNext queda ``Sala de Ventas - BF``."""
+	if not frappe.db.exists("Company", COMPANY_NAME):
+		return {"created": False, "warehouse": WAREHOUSE_DOCNAME, "reason": "company_missing"}
+	if frappe.db.exists("Warehouse", WAREHOUSE_DOCNAME):
+		return {"created": False, "warehouse": WAREHOUSE_DOCNAME}
+
+	warehouse = frappe.get_doc(
+		{
+			"doctype": "Warehouse",
+			"warehouse_name": WAREHOUSE_NAME,
+			"company": COMPANY_NAME,
+		}
+	)
+	warehouse.insert(ignore_permissions=True)
+	frappe.db.commit()
+	return {"created": True, "warehouse": warehouse.name}
+
+
+def ensure_barriofarma_price_lists():
+	"""Listas que el codigo ya usa. No pisa un default que el sitio ya tenga."""
+	created = []
+	for name, buying, selling in (
+		(BUYING_PRICE_LIST, 1, 0),
+		(SELLING_PRICE_LIST, 0, 1),
+	):
+		if frappe.db.exists("Price List", name):
+			continue
+		frappe.get_doc(
+			{
+				"doctype": "Price List",
+				"price_list_name": name,
+				"currency": "CLP",
+				"enabled": 1,
+				"buying": buying,
+				"selling": selling,
+			}
+		).insert(ignore_permissions=True)
+		created.append(name)
+
+	defaults_set = []
+	for doctype, field, value in (
+		("Buying Settings", "buying_price_list", BUYING_PRICE_LIST),
+		("Selling Settings", "selling_price_list", SELLING_PRICE_LIST),
+	):
+		if frappe.db.get_single_value(doctype, field):
+			continue
+		if not frappe.db.exists("Price List", value):
+			continue
+		frappe.db.set_single_value(doctype, field, value)
+		defaults_set.append(field)
+
+	if created or defaults_set:
+		frappe.db.commit()
+	return {"created": created, "defaults_set": defaults_set}
+
+
+def ensure_barriofarma_chile_tax():
+	"""Plantilla ``Chile Tax - BF``. pagosbf la lee desde el POS Profile.
+
+	La descripcion de la fila es ``IVA 19%`` y va incluida en el precio
+	impreso. Si el plan de Chile no dejo la cuenta de IVA, no inserta.
+	"""
+	if not frappe.db.exists("Company", COMPANY_NAME):
+		return {"created": False, "template": TAX_TEMPLATE_NAME, "reason": "company_missing"}
+	if frappe.db.exists("Sales Taxes and Charges Template", TAX_TEMPLATE_NAME):
+		return {"created": False, "template": TAX_TEMPLATE_NAME}
+
+	account = frappe.db.get_value(
+		"Account",
+		{"account_name": IVA_ACCOUNT_NAME, "company": COMPANY_NAME},
+		"name",
+	)
+	if not account:
+		return {"created": False, "template": TAX_TEMPLATE_NAME, "reason": "iva_account_missing"}
+
+	template = frappe.get_doc(
+		{
+			"doctype": "Sales Taxes and Charges Template",
+			"title": TAX_TEMPLATE_TITLE,
+			"company": COMPANY_NAME,
+			"is_default": 1,
+			"taxes": [
+				{
+					"charge_type": "On Net Total",
+					"account_head": account,
+					"description": IVA_DESCRIPTION,
+					"rate": IVA_RATE,
+					"included_in_print_rate": 1,
+				}
+			],
+		}
+	)
+	template.insert(ignore_permissions=True)
+	frappe.db.commit()
+	return {"created": True, "template": template.name}
+
+
+def ensure_barriofarma_fiscal_year():
+	"""Año calendario que cubre hoy, ligado a Barriofarma.
+
+	Un Fiscal Year sin filas en ``companies`` aplica a todas las empresas.
+	Si uno de esos, o uno de Barriofarma, ya cubre hoy, no se inserta otro.
+	"""
+	if not frappe.db.exists("Company", COMPANY_NAME):
+		return {"created": False, "fiscal_year": None, "reason": "company_missing"}
+
+	today = frappe.utils.getdate(frappe.utils.today())
+	covering = frappe.get_all(
+		"Fiscal Year",
+		filters={
+			"disabled": 0,
+			"year_start_date": ["<=", today],
+			"year_end_date": [">=", today],
+		},
+		pluck="name",
+	)
+	for name in covering:
+		companies = frappe.get_all(
+			"Fiscal Year Company",
+			filters={"parent": name},
+			pluck="company",
+		)
+		if not companies or COMPANY_NAME in companies:
+			return {"created": False, "fiscal_year": name}
+
+	year = str(today.year)
+	if frappe.db.exists("Fiscal Year", year):
+		return {"created": False, "fiscal_year": year, "reason": "name_taken"}
+
+	fiscal_year = frappe.get_doc(
+		{
+			"doctype": "Fiscal Year",
+			"year": year,
+			"year_start_date": f"{year}-01-01",
+			"year_end_date": f"{year}-12-31",
+			"companies": [{"company": COMPANY_NAME}],
+		}
+	)
+	fiscal_year.insert(ignore_permissions=True)
+	frappe.db.commit()
+	return {"created": True, "fiscal_year": fiscal_year.name}
+
+
+def ensure_barriofarma_operational_records():
+	"""Orden: Company, año fiscal, almacen, listas, plantilla. Cada paso es idempotente."""
+	return {
+		"company": ensure_barriofarma_company(),
+		"fiscal_year": ensure_barriofarma_fiscal_year(),
+		"warehouse": ensure_barriofarma_warehouse(),
+		"price_lists": ensure_barriofarma_price_lists(),
+		"tax_template": ensure_barriofarma_chile_tax(),
+	}
