@@ -24,6 +24,7 @@ TAX_TEMPLATE_NAME = f"{TAX_TEMPLATE_TITLE} - {COMPANY_ABBR}"
 IVA_ACCOUNT_NAME = "Impuestos por Pagar / IVA a Pagar"
 IVA_DESCRIPTION = "IVA 19%"
 IVA_RATE = 19
+WAREHOUSE_TYPE_TRANSIT = "Transit"
 
 
 def ensure_barriofarma_company():
@@ -35,6 +36,7 @@ def ensure_barriofarma_company():
 	if frappe.db.exists("Company", COMPANY_NAME):
 		return {"created": False, "company": COMPANY_NAME}
 
+	ensure_transit_warehouse_type()
 	frappe.local.flags.allow_unverified_charts = True
 	try:
 		company = frappe.get_doc(
@@ -55,6 +57,21 @@ def ensure_barriofarma_company():
 
 	frappe.db.commit()
 	return {"created": True, "company": company.name}
+
+
+def ensure_transit_warehouse_type():
+	"""ERPNext crea ``Goods In Transit`` al insertar la Company y exige este tipo.
+
+	El wizard lo carga con los fixtures. Un sitio sin wizard no lo tiene.
+	"""
+	if frappe.db.exists("Warehouse Type", WAREHOUSE_TYPE_TRANSIT):
+		return {"created": False, "warehouse_type": WAREHOUSE_TYPE_TRANSIT}
+
+	warehouse_type = frappe.get_doc(
+		{"doctype": "Warehouse Type", "name": WAREHOUSE_TYPE_TRANSIT}
+	)
+	warehouse_type.insert(ignore_permissions=True)
+	return {"created": True, "warehouse_type": warehouse_type.name}
 
 
 def ensure_barriofarma_warehouse():
@@ -122,14 +139,16 @@ def ensure_barriofarma_chile_tax():
 	"""
 	if not frappe.db.exists("Company", COMPANY_NAME):
 		return {"created": False, "template": TAX_TEMPLATE_NAME, "reason": "company_missing"}
-	if frappe.db.exists("Sales Taxes and Charges Template", TAX_TEMPLATE_NAME):
-		return {"created": False, "template": TAX_TEMPLATE_NAME}
 
 	account = frappe.db.get_value(
 		"Account",
 		{"account_name": IVA_ACCOUNT_NAME, "company": COMPANY_NAME},
 		"name",
 	)
+	existing = frappe.db.exists("Sales Taxes and Charges Template", TAX_TEMPLATE_NAME)
+	if existing:
+		return _align_chile_tax(existing, account)
+
 	if not account:
 		return {"created": False, "template": TAX_TEMPLATE_NAME, "reason": "iva_account_missing"}
 
@@ -139,20 +158,58 @@ def ensure_barriofarma_chile_tax():
 			"title": TAX_TEMPLATE_TITLE,
 			"company": COMPANY_NAME,
 			"is_default": 1,
-			"taxes": [
-				{
-					"charge_type": "On Net Total",
-					"account_head": account,
-					"description": IVA_DESCRIPTION,
-					"rate": IVA_RATE,
-					"included_in_print_rate": 1,
-				}
-			],
+			"taxes": [_chile_tax_row(account)],
 		}
 	)
 	template.insert(ignore_permissions=True)
 	frappe.db.commit()
 	return {"created": True, "template": template.name}
+
+
+def _chile_tax_row(account):
+	return {
+		"charge_type": "On Net Total",
+		"account_head": account,
+		"description": IVA_DESCRIPTION,
+		"rate": IVA_RATE,
+		"included_in_print_rate": 1,
+	}
+
+
+def _chile_tax_row_matches(row, account):
+	rate = float(row.rate or 0)
+	if row.description != IVA_DESCRIPTION or not row.included_in_print_rate or rate != float(IVA_RATE):
+		return False
+	if account and row.account_head != account:
+		return False
+	return True
+
+
+def _align_chile_tax(name, account):
+	"""El insert de Company puede dejar ``Chile Tax`` con la cuenta VAT del wizard.
+
+	Si la fila ya es IVA 19% incluido en el precio, no se escribe.
+	"""
+	template = frappe.get_doc("Sales Taxes and Charges Template", name)
+	if template.taxes and _chile_tax_row_matches(template.taxes[0], account):
+		return {"created": False, "template": template.name}
+	if not account and not template.taxes:
+		return {"created": False, "template": name, "reason": "iva_account_missing"}
+
+	if template.taxes:
+		row = template.taxes[0]
+		if account:
+			row.account_head = account
+		row.charge_type = "On Net Total"
+		row.description = IVA_DESCRIPTION
+		row.rate = IVA_RATE
+		row.included_in_print_rate = 1
+	else:
+		template.append("taxes", _chile_tax_row(account))
+
+	template.save(ignore_permissions=True)
+	frappe.db.commit()
+	return {"created": False, "updated": True, "template": template.name}
 
 
 def ensure_barriofarma_fiscal_year():

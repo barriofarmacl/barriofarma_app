@@ -6,6 +6,7 @@
 
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 sys.modules.setdefault("frappe", MagicMock())
@@ -142,11 +143,23 @@ class TestEnsureBarriofarmaDefaults(unittest.TestCase):
 			("Company", COMPANY_NAME): COMPANY_NAME,
 			("Sales Taxes and Charges Template", TAX_TEMPLATE_NAME): TAX_TEMPLATE_NAME,
 		}.get((dt, name))
+		row = SimpleNamespace(
+			description="IVA 19%",
+			included_in_print_rate=1,
+			rate=19,
+			account_head="Impuestos por Pagar / IVA a Pagar - BF",
+		)
+		doc = MagicMock()
+		doc.name = TAX_TEMPLATE_NAME
+		doc.taxes = [row]
+		mock_frappe.get_doc.return_value = doc
+		mock_frappe.db.get_value.return_value = row.account_head
 
 		result = ensure_barriofarma_chile_tax()
 
 		self.assertEqual(result, {"created": False, "template": TAX_TEMPLATE_NAME})
-		mock_frappe.get_doc.assert_not_called()
+		doc.save.assert_not_called()
+		doc.insert.assert_not_called()
 		mock_frappe.db.commit.assert_not_called()
 
 	@patch(f"{MODULE}.frappe")
@@ -210,3 +223,39 @@ class TestEnsureBarriofarmaDefaults(unittest.TestCase):
 		)
 		doc.insert.assert_called_once_with(ignore_permissions=True)
 		self.assertEqual(result, {"created": True, "template": TAX_TEMPLATE_NAME})
+
+	@patch(f"{MODULE}.frappe")
+	def test_aligns_wizard_vat_row_to_included_iva(self, mock_frappe):
+		from barriofarma_app.barriofarma_app.utils.setup.ensure_barriofarma_company import (
+			COMPANY_NAME,
+			IVA_DESCRIPTION,
+			TAX_TEMPLATE_NAME,
+			ensure_barriofarma_chile_tax,
+		)
+
+		account = "Impuestos por Pagar / IVA a Pagar - BF"
+		mock_frappe.db.exists.side_effect = lambda dt, name=None: {
+			("Company", COMPANY_NAME): COMPANY_NAME,
+			("Sales Taxes and Charges Template", TAX_TEMPLATE_NAME): TAX_TEMPLATE_NAME,
+		}.get((dt, name))
+		mock_frappe.db.get_value.return_value = account
+		row = SimpleNamespace(
+			description="VAT @ 19.0",
+			included_in_print_rate=0,
+			rate=19,
+			account_head="VAT - BF",
+			charge_type="On Net Total",
+		)
+		doc = MagicMock()
+		doc.name = TAX_TEMPLATE_NAME
+		doc.taxes = [row]
+		mock_frappe.get_doc.return_value = doc
+
+		result = ensure_barriofarma_chile_tax()
+
+		self.assertEqual(row.description, IVA_DESCRIPTION)
+		self.assertEqual(row.included_in_print_rate, 1)
+		self.assertEqual(row.account_head, account)
+		doc.save.assert_called_once_with(ignore_permissions=True)
+		doc.insert.assert_not_called()
+		self.assertEqual(result, {"created": False, "updated": True, "template": TAX_TEMPLATE_NAME})

@@ -41,7 +41,9 @@ class TestEnsureBarriofarmaCompany(unittest.TestCase):
 			ensure_barriofarma_company,
 		)
 
-		mock_frappe.db.exists.return_value = None
+		mock_frappe.db.exists.side_effect = lambda dt, name=None: (
+			"Transit" if dt == "Warehouse Type" else None
+		)
 		mock_frappe.local.flags = SimpleNamespace(allow_unverified_charts=False)
 		doc = MagicMock()
 		doc.name = COMPANY_NAME
@@ -66,3 +68,29 @@ class TestEnsureBarriofarmaCompany(unittest.TestCase):
 		doc.insert.assert_called_once()
 		mock_frappe.db.commit.assert_called_once()
 		self.assertFalse(mock_frappe.local.flags.allow_unverified_charts)
+
+	@patch(f"{MODULE}.frappe")
+	def test_creates_transit_warehouse_type_before_company(self, mock_frappe):
+		from barriofarma_app.barriofarma_app.utils.setup.ensure_barriofarma_company import (
+			COMPANY_NAME,
+			ensure_barriofarma_company,
+		)
+
+		mock_frappe.db.exists.return_value = None
+		mock_frappe.local.flags = SimpleNamespace(allow_unverified_charts=False)
+		docs = []
+
+		def _get_doc(payload):
+			doc = MagicMock()
+			doc.name = payload.get("name") or payload.get("company_name")
+			docs.append(payload)
+			return doc
+
+		mock_frappe.get_doc.side_effect = _get_doc
+
+		ensure_barriofarma_company()
+
+		self.assertEqual(docs[0]["doctype"], "Warehouse Type")
+		self.assertEqual(docs[0]["name"], "Transit")
+		self.assertEqual(docs[1]["doctype"], "Company")
+		self.assertEqual(docs[1]["company_name"], COMPANY_NAME)
