@@ -141,9 +141,9 @@ fixtures = ["Custom Field", "Client Script", "Report", "Property Setter"]
 # -----------
 # Permissions evaluated in scripted ways
 
-# permission_query_conditions = {
-# 	"Event": "frappe.desk.doctype.event.event.get_permission_query_conditions",
-# }
+permission_query_conditions = {
+	"User": "barriofarma_app.barriofarma_app.utils.permissions.user_visibility.get_permission_query_conditions",
+}
 
 has_permission = {
 	"Purchase Receipt": "barriofarma_app.barriofarma_app.validations.purchase_receipt_permissions.has_permission",

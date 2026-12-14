@@ -21,6 +21,12 @@ Uso:
         barriofarma_app.barriofarma_app.utils.permissions.setup_user_profiles.setup_user_from_profile \
         --email nuevo.usuario@barriofarma.cl \
         --profile "Perfil Operativo"
+
+    bench --site frontend execute \
+        barriofarma_app.barriofarma_app.utils.permissions.setup_user_profiles.ensure_module_profiles
+
+    bench --site frontend execute \
+        barriofarma_app.barriofarma_app.utils.permissions.setup_user_profiles.ensure_role_profiles
 """
 
 import frappe
@@ -199,7 +205,7 @@ USER_PROFILES = {
         ),
         "visible_modules": ["Buying", "Selling", "Stock", "Accounts"],
         "visible_accounts_desktop": True,
-        "extra_modules": ["Setup"],
+        "extra_modules": ["Setup", "Users"],
         "extra_desktop_icons": ["Organization"],
         "custom_roles": ["Informática"],
         "standard_roles": [
@@ -336,6 +342,37 @@ def find_matching_profile(user_profile):
     return best_match
 
 
+PROFILE_MODULE_APPS = ("frappe", "erpnext", "barriofarma_app")
+
+
+def installed_profile_module_names():
+    """Módulos de las apps del Desk que un Module Profile puede ocultar."""
+    rows = frappe.get_all(
+        "Module Def",
+        fields=["name"],
+        filters={"app_name": ["in", list(PROFILE_MODULE_APPS)]},
+    )
+    return {row["name"] for row in rows}
+
+
+def ensure_module_profiles():
+    """Crea o actualiza cada Module Profile desde USER_PROFILES.
+
+    No crea usuarios, no cambia roles y no toca contraseñas. El mismo comando
+    sirve en UAT y en producción. Frappe copia block_modules al usuario cuando
+    ese usuario se guarda con el Module Profile asignado.
+    """
+    frappe.set_user("Administrator")
+    known = installed_profile_module_names()
+    written = []
+    for profile_name, profile_config in USER_PROFILES.items():
+        _allowed, blocked = profile_module_sets(profile_config, known)
+        module_profile_name = f"Module Profile - {profile_name}"
+        create_or_update_module_profile(module_profile_name, blocked)
+        written.append({"module_profile": module_profile_name, "blocked": len(blocked)})
+    return {"module_profiles": written, "modules_considered": len(known)}
+
+
 def profile_module_sets(profile_config, all_module_names):
     """Devuelve (permitidos, bloqueados) para un perfil.
 
@@ -355,40 +392,119 @@ def profile_module_sets(profile_config, all_module_names):
 def create_or_update_module_profile(profile_name, blocked_modules):
     """Crea o actualiza un Module Profile con los módulos que el perfil oculta.
 
-    Al guardar el User con module_profile, Frappe copia block_modules al usuario.
+    El alta va en un solo insert. Module Profile.on_update encola update_all_users
+    y deja el documento bloqueado; un save posterior sobre el mismo request falla
+    con DocumentLockedError. En la actualización, un solo save alcanza.
+
+    No crea usuarios, no cambia roles y no toca contraseñas. Frappe, al guardar
+    el Module Profile, reescribe block_modules de los usuarios que ya tienen ese
+    perfil y alguna fila de bloqueo. Quien no tiene filas recibe la lista cuando
+    se guarda el User con el perfil asignado.
     """
     frappe.set_user("Administrator")
+    target = set(blocked_modules)
 
     if frappe.db.exists("Module Profile", profile_name):
         module_profile = frappe.get_doc("Module Profile", profile_name)
-        logger.info(f"Module Profile '{profile_name}' existe, actualizando...")
-    else:
-        module_profile = frappe.get_doc({
-            "doctype": "Module Profile",
-            "module_profile_name": profile_name,
-        })
-        module_profile.insert(ignore_permissions=True)
-        logger.info(f"Module Profile '{profile_name}' creado")
+        current = {row.module for row in (module_profile.get("block_modules") or [])}
+        if current != target:
+            module_profile.set("block_modules", [])
+            for module_name in sorted(target):
+                module_profile.append("block_modules", {"module": module_name})
+            module_profile.save(ignore_permissions=True)
+            frappe.db.commit()
+            logger.info(
+                f"Module Profile '{profile_name}' actualizado con {len(target)} módulos bloqueados"
+            )
+        return module_profile
 
-    current = {row.module for row in (module_profile.get("block_modules") or [])}
-    target = set(blocked_modules)
-    if current != target:
-        module_profile.set("block_modules", [])
-        for module_name in sorted(target):
-            module_profile.append("block_modules", {"module": module_name})
-        module_profile.save(ignore_permissions=True)
-        frappe.db.commit()
-        logger.info(
-            f"Module Profile '{profile_name}' actualizado con {len(target)} módulos bloqueados"
-        )
-
+    module_profile = frappe.get_doc({
+        "doctype": "Module Profile",
+        "module_profile_name": profile_name,
+        "block_modules": [{"module": module_name} for module_name in sorted(target)],
+    })
+    module_profile.insert(ignore_permissions=True)
+    frappe.db.commit()
+    logger.info(f"Module Profile '{profile_name}' creado")
     return module_profile
 
 
-def setup_user_from_profile(email, profile_name, full_name=None, enabled=True, use_module_profile=True):
+def profile_role_names(profile_config):
+    """Roles que el cargo otorga. Role Profile persiste esta lista."""
+    return set(profile_config.get("custom_roles") or []) | set(profile_config.get("standard_roles") or [])
+
+
+def role_profile_document_name(profile_name):
+    return f"Role Profile - {profile_name}"
+
+
+def ensure_role_profiles():
+    """Crea o actualiza cada Role Profile desde USER_PROFILES.
+
+    No crea usuarios, no asigna el perfil a nadie y no toca contraseñas.
+    El alta de un usuario sigue siendo setup_user_from_profile.
+    """
+    frappe.set_user("Administrator")
+    written = []
+    for profile_name, profile_config in USER_PROFILES.items():
+        roles = profile_role_names(profile_config)
+        document_name = role_profile_document_name(profile_name)
+        create_or_update_role_profile(document_name, roles)
+        written.append({"role_profile": document_name, "roles": len(roles)})
+    return {"role_profiles": written}
+
+
+def create_or_update_role_profile(profile_name, role_names):
+    """Crea o actualiza un Role Profile.
+
+    El alta va en un solo insert. Role Profile.on_update encola update_all_users
+    y bloquea el documento; un save posterior en el mismo request falla.
+    """
+    frappe.set_user("Administrator")
+    target = set(role_names)
+    rows = [{"role": role_name} for role_name in sorted(target)]
+
+    if frappe.db.exists("Role Profile", profile_name):
+        role_profile = frappe.get_doc("Role Profile", profile_name)
+        current = {row.role for row in (role_profile.get("roles") or [])}
+        if current != target:
+            role_profile.set("roles", [])
+            for row in rows:
+                role_profile.append("roles", row)
+            role_profile.save(ignore_permissions=True)
+            frappe.db.commit()
+            logger.info(f"Role Profile '{profile_name}' actualizado con {len(target)} roles")
+        return role_profile
+
+    role_profile = frappe.get_doc({
+        "doctype": "Role Profile",
+        "role_profile": profile_name,
+        "roles": rows,
+    })
+    role_profile.insert(ignore_permissions=True)
+    frappe.db.commit()
+    logger.info(f"Role Profile '{profile_name}' creado")
+    return role_profile
+
+
+def set_single_role_profile(user, role_profile_name):
+    """Deja un solo Role Profile en el usuario. Frappe copia sus roles al guardar."""
+    current = [row.role_profile for row in (user.get("role_profiles") or [])]
+    if current == [role_profile_name]:
+        return False
+    user.set("role_profiles", [])
+    user.append("role_profiles", {"role_profile": role_profile_name})
+    return True
+
+
+def setup_user_from_profile(email, profile_name, full_name=None, enabled=True, use_module_profile=True, use_role_profile=True):
     """
     Configura un usuario con un perfil predefinido.
-    Asigna los roles necesarios para que vea los módulos especificados.
+
+    Con use_role_profile enlaza Role Profile y deja que Frappe copie los roles
+    al guardar. Con use_module_profile enlaza Module Profile y Frappe copia
+    block_modules. No define contraseña. Un rol que no esté en el Role Profile
+    se quita en ese guardado.
     
     Args:
         email: Email del usuario
@@ -446,43 +562,52 @@ def setup_user_from_profile(email, profile_name, full_name=None, enabled=True, u
     ])
     
     # Roles objetivo
-    target_roles = set(profile_config["custom_roles"] + profile_config["standard_roles"])
+    target_roles = profile_role_names(profile_config)
     
-    # Agregar roles faltantes
     roles_to_add = target_roles - current_roles
-    roles_to_remove = (current_roles - target_roles) & MANAGED_STANDARD_ROLES
+    if use_role_profile:
+        roles_to_remove = current_roles - target_roles
+    else:
+        roles_to_remove = (current_roles - target_roles) & MANAGED_STANDARD_ROLES
     
     print(f"\nRoles actuales: {len(current_roles)}")
     print(f"Roles objetivo: {len(target_roles)}")
     
-    if roles_to_add:
-        print(f"\nAgregando roles ({len(roles_to_add)}):")
-        for role_name in roles_to_add:
-            if not frappe.db.exists("Role", role_name):
-                logger.warning(f"Rol '{role_name}' no existe, omitiendo")
-                continue
-            
-            user.append("roles", {"role": role_name})
-            print(f"  + {role_name}")
-    
-    if roles_to_remove:
-        print(f"\nRemoviendo roles ({len(roles_to_remove)}):")
-        for role_name in roles_to_remove:
-            # No remover roles si están en otros perfiles o son críticos
-            if role_name in PROTECTED_USER_ROLES:
-                print(f"  - {role_name} (protegido, no se remueve)")
-                continue
-            
-            # Remover de la lista de roles
-            user.roles = [r for r in user.roles if r.role != role_name]
-            print(f"  - {role_name}")
-    
-    if roles_to_add or roles_to_remove:
-        user.save(ignore_permissions=True)
-        frappe.db.commit()
-        print("\nRoles actualizados exitosamente")
+    role_profile_name = None
+    if use_role_profile:
+        role_profile_name = role_profile_document_name(profile_name)
+        print(f"\nRole Profile: {role_profile_name}")
+        if roles_to_add:
+            print(f"  Frappe agregará al guardar: {', '.join(sorted(roles_to_add))}")
+        if roles_to_remove:
+            print(f"  Frappe quitará al guardar: {', '.join(sorted(roles_to_remove))}")
     else:
-        print("\nNo se requieren cambios en roles")
+        if roles_to_add:
+            print(f"\nAgregando roles ({len(roles_to_add)}):")
+            for role_name in roles_to_add:
+                if not frappe.db.exists("Role", role_name):
+                    logger.warning(f"Rol '{role_name}' no existe, omitiendo")
+                    continue
+
+                user.append("roles", {"role": role_name})
+                print(f"  + {role_name}")
+
+        if roles_to_remove:
+            print(f"\nRemoviendo roles ({len(roles_to_remove)}):")
+            for role_name in roles_to_remove:
+                if role_name in PROTECTED_USER_ROLES:
+                    print(f"  - {role_name} (protegido, no se remueve)")
+                    continue
+
+                user.roles = [r for r in user.roles if r.role != role_name]
+                print(f"  - {role_name}")
+
+        if roles_to_add or roles_to_remove:
+            user.save(ignore_permissions=True)
+            frappe.db.commit()
+            print("\nRoles actualizados exitosamente")
+        else:
+            print("\nNo se requieren cambios en roles")
     
     # Module Profile es la fuente de block_modules. Frappe los copia al User al guardar.
     print("\n" + "-" * 70)
@@ -490,13 +615,9 @@ def setup_user_from_profile(email, profile_name, full_name=None, enabled=True, u
     print("-" * 70)
 
     module_profile_name = None
+    linked_role_profile = None
     try:
-        all_modules = frappe.get_all(
-            "Module Def",
-            fields=["name"],
-            filters={"app_name": ["in", ["erpnext", "frappe", "barriofarma_app"]]},
-        )
-        all_module_names = {m["name"] for m in all_modules}
+        all_module_names = installed_profile_module_names()
         allowed_modules, modules_to_block = profile_module_sets(profile_config, all_module_names)
 
         print(f"✓ Módulos permitidos: {len(allowed_modules)}")
@@ -523,6 +644,11 @@ def setup_user_from_profile(email, profile_name, full_name=None, enabled=True, u
             user.set("block_modules", [])
             for module_name in sorted(modules_to_block):
                 user.append("block_modules", {"module": module_name})
+
+        if use_role_profile:
+            linked_role_profile = create_or_update_role_profile(role_profile_name, target_roles)
+            set_single_role_profile(user, linked_role_profile.name)
+            print(f"✓ Role Profile '{linked_role_profile.name}' enlazado")
 
         user.save(ignore_permissions=True)
         frappe.db.commit()
@@ -559,6 +685,7 @@ def setup_user_from_profile(email, profile_name, full_name=None, enabled=True, u
         "roles_removed": list(roles_to_remove),
         "visible_modules": profile_config["visible_modules"],
         "module_profile": module_profile_name if use_module_profile else None,
+        "role_profile": linked_role_profile.name if linked_role_profile else None,
     }
 
 
