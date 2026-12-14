@@ -36,6 +36,8 @@ def after_migrate():
     setup_admin_accounting_access()
     setup_barriofarma_dashboard_widgets()
     setup_informatica_maintainer()
+    setup_informatica_report_access()
+    setup_informatica_communication_access()
     setup_site_locale()
     apply_desktop_icon_v16_patch()
     setup_pos_receta_invoice_fields()
@@ -90,6 +92,32 @@ def setup_barriofarma_dashboard_widgets():
         setup_barriofarma_dashboard()
     except Exception as e:
         frappe.logger().error("BarrioFarma dashboard widgets: %s", str(e))
+
+
+def setup_informatica_communication_access():
+    """Write de Communication para System Manager e Informática."""
+    from barriofarma_app.barriofarma_app.utils.permissions.setup_informatica_communication_access import (
+        setup_informatica_communication_access as ensure_access,
+    )
+
+    try:
+        ensure_access()
+    except Exception as e:
+        frappe.logger().error("Informática communication access: %s", str(e))
+
+
+def setup_informatica_report_access():
+    """Informática en cada Report restringido por rol. Idempotente."""
+    from barriofarma_app.barriofarma_app.utils.permissions.setup_informatica_report_access import (
+        setup_informatica_report_access as ensure_access,
+    )
+
+    try:
+        added = ensure_access()
+        if added:
+            frappe.logger().info("Informática report access: %s", ", ".join(added))
+    except Exception as e:
+        frappe.logger().error("Informática report access: %s", str(e))
 
 
 def setup_informatica_maintainer():
