@@ -19,7 +19,7 @@ website_context = {
 # include js, css files in header of desk.html
 app_include_css = "/assets/barriofarma_app/css/barriofarma_pos.css?v=20260813h"
 app_include_js = [
-	"/assets/barriofarma_app/js/pos_shelf_info.js?v=20260813c",
+	"/assets/barriofarma_app/js/pos_shelf_info.js?v=20261214b",
 	"/assets/barriofarma_app/js/barriofarma_number_card_clp.js",
 ]
 
@@ -40,6 +40,7 @@ page_js = {
 	"point-of-sale": [
 		"public/js/pos_opening_entry_message.js",
 		"public/js/pos_invoice_receta.js",
+		"public/js/pos_cenabast_rate.js",
 		"public/js/pos_receta_fields.js",
 		"public/js/pos_payment_numpad.js",
 		"public/js/pos_payment_numpad_patch.js",
@@ -143,7 +144,7 @@ fixtures = ["Custom Field", "Client Script", "Report", "Property Setter"]
 # permission_query_conditions = {
 # 	"Event": "frappe.desk.doctype.event.event.get_permission_query_conditions",
 # }
-#
+
 has_permission = {
 	"Purchase Receipt": "barriofarma_app.barriofarma_app.validations.purchase_receipt_permissions.has_permission",
 }
@@ -184,6 +185,7 @@ doc_events = {
 			"barriofarma_app.barriofarma_app.validations.expired_products.validate_expired_products_in_invoice",
 			"barriofarma_app.barriofarma_app.validations.traceability.validate_batch_required_for_sale",
 			"barriofarma_app.barriofarma_app.utils.domain.control_level_audit.validate_control_level_change_reason_doc_event",
+			"barriofarma_app.barriofarma_app.utils.domain.cenabast.enforce_cenabast_sale_price",
 		],
 		"on_submit": [
 			"barriofarma_app.barriofarma_app.validations.receta_medica_validation.update_receta_medica_dispensation",
@@ -203,6 +205,24 @@ doc_events = {
 	"Item": {
 		"validate": [
 			"barriofarma_app.barriofarma_app.validations.item_price_ownership.validate_item_standard_rate_owner",
+		],
+	},
+	"Purchase Order": {
+		"validate": [
+			"barriofarma_app.barriofarma_app.utils.domain.cenabast.enforce_cenabast_purchase_price",
+		],
+	},
+	"Purchase Receipt": {
+		"validate": [
+			"barriofarma_app.barriofarma_app.utils.domain.cenabast.enforce_cenabast_purchase_price",
+		],
+		"on_submit": [
+			"barriofarma_app.barriofarma_app.utils.domain.cenabast.stamp_cenabast_batches",
+		],
+	},
+	"Sales Invoice": {
+		"validate": [
+			"barriofarma_app.barriofarma_app.utils.domain.cenabast.enforce_cenabast_sale_price",
 		],
 	},
 }

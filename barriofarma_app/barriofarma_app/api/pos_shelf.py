@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 from erpnext.accounts.doctype.pos_invoice.pos_invoice import get_stock_availability
 
 
@@ -124,8 +125,188 @@ def _merge_shelf_rows(
 	)
 
 
+def batch_filter_for_item(has_batch_no, batch_no) -> str:
+	"""El lote solo filtra el estante cuando el producto maneja lote."""
+	if not has_batch_no:
+		return ""
+	return (batch_no or "").strip()
+
+
+def batch_qty_by_shelf(events: list[dict]) -> dict[tuple[str, str], float]:
+	"""Saldo por estante y lote.
+
+	`in` entra a un estante. `move` sale del origen y entra al destino.
+	`out` descuenta el lote del estante que todavia lo tiene. El movimiento
+	de venta no guarda el lote, asi que no se usa su estante.
+	"""
+	balances: dict[tuple[str, str], float] = {}
+
+	def add(shelf: str | None, batch: str | None, qty: float) -> None:
+		if not shelf or not batch or not qty:
+			return
+		key = (shelf, batch)
+		balances[key] = flt(balances.get(key, 0) + qty)
+
+	for event in events or []:
+		batch = event.get("batch")
+		qty = flt(event.get("qty"))
+		if not batch or qty <= 0:
+			continue
+		op = event.get("op")
+		if op == "in":
+			add(event.get("shelf"), batch, qty)
+		elif op == "move":
+			add(event.get("from_shelf"), batch, -qty)
+			add(event.get("to_shelf"), batch, qty)
+		elif op == "out":
+			holders = sorted(
+				(
+					(shelf, held)
+					for (shelf, held_batch), held in balances.items()
+					if held_batch == batch and held > 0
+				),
+				key=lambda pair: (-pair[1], pair[0]),
+			)
+			left = qty
+			for shelf, held in holders:
+				if left <= 0:
+					break
+				take = min(held, left)
+				balances[(shelf, batch)] = held - take
+				left -= take
+
+	return {key: qty for key, qty in balances.items() if qty > 0.0001}
+
+
+def _batch_expr(alias: str) -> str:
+	return f"""COALESCE(
+		NULLIF({alias}.batch_no, ''),
+		(
+			SELECT sbbe.batch_no
+			FROM `tabSerial and Batch Entry` sbbe
+			WHERE sbbe.parent = {alias}.serial_and_batch_bundle
+				AND IFNULL(sbbe.batch_no, '') != ''
+			ORDER BY sbbe.idx
+			LIMIT 1
+		)
+	)"""
+
+
+def _batch_shelf_events(item_code: str) -> list[dict]:
+	batch_pri = _batch_expr("pri")
+	batch_sed = _batch_expr("sed")
+	receipts = frappe.db.sql(
+		f"""
+		SELECT pri.custom_to_shelf AS shelf, {batch_pri} AS batch, pri.qty AS qty,
+			pr.posting_date AS posting_date, pr.posting_time AS posting_time, pri.creation AS creation
+		FROM `tabPurchase Receipt Item` pri
+		INNER JOIN `tabPurchase Receipt` pr ON pr.name = pri.parent
+		WHERE pr.docstatus = 1 AND pri.item_code = %(item_code)s
+			AND IFNULL(pri.custom_to_shelf, '') != ''
+		""",
+		{"item_code": item_code},
+		as_dict=True,
+	)
+	transfers = frappe.db.sql(
+		f"""
+		SELECT sed.custom_from_shelf AS from_shelf, sed.custom_to_shelf AS to_shelf,
+			{batch_sed} AS batch, sed.qty AS qty,
+			se.posting_date AS posting_date, se.posting_time AS posting_time, sed.creation AS creation
+		FROM `tabStock Entry Detail` sed
+		INNER JOIN `tabStock Entry` se ON se.name = sed.parent
+		WHERE se.docstatus = 1 AND sed.item_code = %(item_code)s
+			AND (
+				IFNULL(sed.custom_from_shelf, '') != ''
+				OR IFNULL(sed.custom_to_shelf, '') != ''
+			)
+		""",
+		{"item_code": item_code},
+		as_dict=True,
+	)
+	sales = frappe.db.sql(
+		"""
+		SELECT i.batch_no AS batch, i.qty AS qty,
+			p.posting_date AS posting_date, p.posting_time AS posting_time, i.creation AS creation
+		FROM `tabPOS Invoice Item` i
+		INNER JOIN `tabPOS Invoice` p ON p.name = i.parent
+		WHERE p.docstatus = 1 AND i.item_code = %(item_code)s
+			AND IFNULL(i.batch_no, '') != ''
+		UNION ALL
+		SELECT i.batch_no AS batch, i.qty AS qty,
+			s.posting_date AS posting_date, s.posting_time AS posting_time, i.creation AS creation
+		FROM `tabSales Invoice Item` i
+		INNER JOIN `tabSales Invoice` s ON s.name = i.parent
+		WHERE s.docstatus = 1 AND i.item_code = %(item_code)s
+			AND IFNULL(i.batch_no, '') != ''
+			AND IFNULL(s.is_pos, 0) = 0
+		""",
+		{"item_code": item_code},
+		as_dict=True,
+	)
+	events = []
+	for row in receipts:
+		events.append(
+			{
+				"op": "in",
+				"shelf": row.shelf,
+				"batch": row.batch,
+				"qty": row.qty,
+				"sort": (str(row.posting_date or ""), str(row.posting_time or ""), str(row.creation or "")),
+			}
+		)
+	for row in transfers:
+		if row.from_shelf and row.to_shelf:
+			op = "move"
+		elif row.to_shelf:
+			op = "in"
+		else:
+			op = "out"
+		events.append(
+			{
+				"op": op,
+				"shelf": row.to_shelf or row.from_shelf,
+				"from_shelf": row.from_shelf,
+				"to_shelf": row.to_shelf,
+				"batch": row.batch,
+				"qty": row.qty,
+				"sort": (str(row.posting_date or ""), str(row.posting_time or ""), str(row.creation or "")),
+			}
+		)
+	for row in sales:
+		events.append(
+			{
+				"op": "out",
+				"batch": row.batch,
+				"qty": row.qty,
+				"sort": (str(row.posting_date or ""), str(row.posting_time or ""), str(row.creation or "")),
+			}
+		)
+	events.sort(key=lambda event: event["sort"])
+	return events
+
+
+def _summary_for_batch(item_code: str, warehouse: str, batch_no: str, warehouse_qty: float) -> dict:
+	balances = batch_qty_by_shelf(_batch_shelf_events(item_code))
+	rows = []
+	for (shelf, batch), qty in balances.items():
+		if batch != batch_no or qty <= 0:
+			continue
+		meta = frappe.db.get_value(
+			"Shelf", shelf, ["shelf_name", "warehouse", "disabled"], as_dict=True
+		)
+		if not meta or meta.warehouse != warehouse or meta.disabled:
+			continue
+		label = (meta.shelf_name or shelf).strip()
+		rows.append({"shelf": shelf, "shelf_name": label, "qty": qty, "preferred_location": 0})
+	rows.sort(key=lambda row: row["shelf_name"])
+	summary = " | ".join(f"{row['shelf_name']}: {row['qty']:g}" for row in rows)
+	if not summary:
+		summary = _("Sin estante para este lote")
+	return {"summary": summary, "shelves": rows, "warehouse_qty": warehouse_qty}
+
+
 @frappe.whitelist()
-def get_item_shelf_summary(item_code: str, warehouse: str) -> dict:
+def get_item_shelf_summary(item_code: str, warehouse: str, batch_no: str | None = None) -> dict:
 	"""Retorna estantes del item para un warehouse (configuración + movimientos)."""
 	item_code = (item_code or "").strip()
 	warehouse = (warehouse or "").strip()
@@ -134,6 +315,10 @@ def get_item_shelf_summary(item_code: str, warehouse: str) -> dict:
 		return {"summary": "", "shelves": [], "warehouse_qty": 0}
 
 	warehouse_qty = _get_warehouse_qty(item_code, warehouse)
+	has_batch_no = frappe.db.get_value("Item", item_code, "has_batch_no")
+	batch_no = batch_filter_for_item(has_batch_no, batch_no)
+	if batch_no:
+		return _summary_for_batch(item_code, warehouse, batch_no, warehouse_qty)
 	configured = _get_configured_shelves(item_code, warehouse)
 	movement_qty_by_shelf = _get_movement_qty_by_shelf(item_code, warehouse)
 	shelves = _merge_shelf_rows(configured, movement_qty_by_shelf, warehouse)

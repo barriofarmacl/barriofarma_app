@@ -39,6 +39,19 @@ def after_migrate():
     setup_site_locale()
     apply_desktop_icon_v16_patch()
     setup_pos_receta_invoice_fields()
+    setup_cenabast_price_lists()
+
+
+def setup_cenabast_price_lists():
+    """Crea Cenabast Compra y Cenabast Venta. El Item Price lo carga operacion."""
+    from barriofarma_app.barriofarma_app.utils.domain.cenabast import ensure_cenabast_price_lists
+
+    try:
+        created = ensure_cenabast_price_lists()
+        if created:
+            frappe.logger().info("BarrioFarma listas Cenabast: %s", ", ".join(created))
+    except Exception as e:
+        frappe.logger().error("BarrioFarma listas Cenabast: %s", str(e))
 
 
 def setup_site_locale():

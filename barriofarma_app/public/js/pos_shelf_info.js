@@ -1,5 +1,5 @@
 (() => {
-	const PATCH_FLAG = "__barriofarma_shelf_info_v2";
+	const PATCH_FLAG = "__barriofarma_shelf_info_v3";
 	const SHELF_FIELD = "barriofarma_shelf_info";
 
 	function shelf_field_meta() {
@@ -46,12 +46,16 @@
 		};
 
 		klass.prototype.bind_shelf_info_refresh = function () {
-			if (!this.warehouse_control?.$input) return;
 			const me = this;
-			this.warehouse_control.$input.off("change.barriofarmaShelfInfo");
-			this.warehouse_control.$input.on("change.barriofarmaShelfInfo", () => {
-				me.load_shelf_info(me.current_item || me.item_row || {});
-			});
+			const bind = (control) => {
+				if (!control?.$input) return;
+				control.$input.off("change.barriofarmaShelfInfo");
+				control.$input.on("change.barriofarmaShelfInfo", () => {
+					me.load_shelf_info(me.current_item || me.item_row || {});
+				});
+			};
+			bind(this.warehouse_control);
+			bind(this.batch_no_control);
 		};
 
 		klass.prototype.load_shelf_info = async function (item) {
@@ -60,6 +64,10 @@
 
 			const item_code = item?.item_code;
 			const warehouse = this.warehouse_control?.get_value?.() || item?.warehouse;
+			const manages_batch = cint(item?.has_batch_no);
+			const batch_no = manages_batch
+				? item?.batch_no || this.batch_no_control?.get_value?.() || ""
+				: "";
 			if (!item_code || !warehouse) {
 				control.set_value("");
 				return;
@@ -70,7 +78,7 @@
 			try {
 				const r = await frappe.call({
 					method: "barriofarma_app.barriofarma_app.api.pos_shelf.get_item_shelf_summary",
-					args: { item_code, warehouse },
+					args: { item_code, warehouse, batch_no },
 				});
 				control.set_value(r?.message?.summary || __("Sin estantes configurados"));
 			} catch (e) {
@@ -86,4 +94,13 @@
 	const timer = setInterval(() => {
 		if (patchPosItemDetails()) clearInterval(timer);
 	}, 500);
+
+	frappe.ui.form.on("POS Invoice Item", {
+		batch_no(_frm, cdt, cdn) {
+			const details = window.cur_pos && cur_pos.item_details;
+			const row = locals[cdt] && locals[cdt][cdn];
+			if (!details || !row || typeof details.load_shelf_info !== "function") return;
+			details.load_shelf_info(row);
+		},
+	});
 })();
