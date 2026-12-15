@@ -16,6 +16,74 @@ MODULE = "barriofarma_app.barriofarma_app.utils.setup.ensure_barriofarma_company
 
 class TestEnsureBarriofarmaDefaults(unittest.TestCase):
 	@patch(f"{MODULE}.frappe")
+	def test_operational_seed_repairs_inr_once_on_existing_company(self, mock_frappe):
+		"""Whiteboard #95: sin wizard el Desk heredaba INR en UAT 0.0.21."""
+		from barriofarma_app.barriofarma_app.utils.setup import ensure_barriofarma_company as seed
+
+		db = mock_frappe.db
+		db.exists.return_value = seed.COMPANY_NAME
+		db.get_value.return_value = "CLP"
+		defaults = {"currency": "INR"}
+		settings = {"default_currency": "CLP"}
+		mock_frappe.defaults.get_defaults_for.return_value = defaults
+		db.get_single_value.side_effect = lambda dt, field, **kw: settings.get(field)
+		db.set_single_value.side_effect = lambda dt, values: settings.update(values)
+		db.set_default.side_effect = defaults.__setitem__
+
+		with patch.multiple(
+			seed,
+			ensure_barriofarma_fiscal_year=MagicMock(),
+			ensure_barriofarma_warehouse=MagicMock(),
+			ensure_barriofarma_price_lists=MagicMock(),
+			ensure_barriofarma_chile_tax=MagicMock(),
+		):
+			seed.ensure_barriofarma_operational_records()
+			seed.ensure_barriofarma_operational_records()
+
+		self.assertEqual(defaults, {"company": "Barriofarma", "currency": "CLP"})
+		self.assertEqual(settings, {"default_company": "Barriofarma", "default_currency": "CLP"})
+		self.assertEqual(db.set_default.call_count, 2)
+		db.set_single_value.assert_called_once()
+		db.commit.assert_called_once()
+		mock_frappe.get_doc.assert_not_called()
+
+	@patch(f"{MODULE}.frappe")
+	def test_empty_site_initializes_both_default_stores(self, mock_frappe):
+		from barriofarma_app.barriofarma_app.utils.setup import ensure_barriofarma_company as seed
+
+		db = mock_frappe.db
+		db.get_value.return_value = "CLP"
+		db.get_single_value.return_value = None
+		mock_frappe.defaults.get_defaults_for.return_value = {}
+		seed.ensure_barriofarma_global_defaults()
+
+		db.set_single_value.assert_called_once_with(
+			"Global Defaults", {"default_company": "Barriofarma", "default_currency": "CLP"}
+		)
+		db.set_default.assert_any_call("company", "Barriofarma")
+		db.set_default.assert_any_call("currency", "CLP")
+
+	@patch(f"{MODULE}.frappe")
+	def test_preserves_explicit_site_defaults(self, mock_frappe):
+		from barriofarma_app.barriofarma_app.utils.setup import ensure_barriofarma_company as seed
+
+		db = mock_frappe.db
+		db.get_value.return_value = "CLP"
+		for defaults, settings in (
+			({"company": "Otra"}, {}),
+			({}, {"default_company": "Otra"}),
+			({"currency": "USD"}, {}),
+			({}, {"default_currency": "USD"}),
+		):
+			with self.subTest(defaults=defaults, settings=settings):
+				mock_frappe.defaults.get_defaults_for.return_value = defaults
+				db.get_single_value.side_effect = lambda dt, field, values=settings, **kw: values.get(field)
+				seed.ensure_barriofarma_global_defaults()
+				db.set_default.assert_not_called()
+				db.set_single_value.assert_not_called()
+				db.commit.assert_not_called()
+
+	@patch(f"{MODULE}.frappe")
 	def test_warehouse_second_call_does_not_insert(self, mock_frappe):
 		from barriofarma_app.barriofarma_app.utils.setup.ensure_barriofarma_company import (
 			COMPANY_NAME,

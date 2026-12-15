@@ -283,10 +283,40 @@ def ensure_barriofarma_fiscal_year():
 	return {"created": True, "fiscal_year": fiscal_year.name}
 
 
+def ensure_barriofarma_global_defaults():
+	"""Corrige el INR inicial del sitio sin wizard, sin tocar preferencias de usuario."""
+	if frappe.db.get_value("Company", COMPANY_NAME, "default_currency") != "CLP":
+		return {"updated": False, "reason": "company_currency_mismatch"}
+
+	defaults = frappe.defaults.get_defaults_for()
+	target = {"company": COMPANY_NAME, "currency": "CLP"}
+	fields = {}
+	for key, value in target.items():
+		field = f"default_{key}"
+		current = frappe.db.get_single_value("Global Defaults", field, cache=False)
+		# No mezclar una empresa o moneda explícita de otro contexto con la semilla.
+		allowed = (None, "", value, "INR") if key == "currency" else (None, "", value)
+		if current not in allowed or defaults.get(key) not in allowed:
+			return {"updated": False, "reason": f"custom_{key}"}
+		if current != value:
+			fields[field] = value
+
+	# GlobalDefaults.save() también reconfigura redondeo e impresión.
+	changes = {key: value for key, value in target.items() if defaults.get(key) != value}
+	if fields:
+		frappe.db.set_single_value("Global Defaults", fields)
+	for key, value in changes.items():
+		frappe.db.set_default(key, value)
+	if fields or changes:
+		frappe.db.commit()
+	return {"updated": bool(fields or changes)}
+
+
 def ensure_barriofarma_operational_records():
-	"""Orden: Company, año fiscal, almacen, listas, plantilla. Cada paso es idempotente."""
+	"""Orden: Company, defaults, año fiscal, almacen, listas, plantilla."""
 	return {
 		"company": ensure_barriofarma_company(),
+		"global_defaults": ensure_barriofarma_global_defaults(),
 		"fiscal_year": ensure_barriofarma_fiscal_year(),
 		"warehouse": ensure_barriofarma_warehouse(),
 		"price_lists": ensure_barriofarma_price_lists(),
