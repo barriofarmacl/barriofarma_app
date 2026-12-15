@@ -6,7 +6,7 @@
 
 El wizard llama a ``setup_complete()`` y siembra cargos, etapas de venta y
 clientes de muestra. Estas funciones insertan solo la Company, el año
-fiscal calendario, el almacen de sala, las listas Standard Buying y
+fiscal calendario, las bodegas operativas, las listas Standard Buying y
 Standard Selling, y la plantilla Chile Tax.
 """
 
@@ -17,6 +17,18 @@ COMPANY_ABBR = "BF"
 CHART_OF_ACCOUNTS = "Chile - Plan de Cuentas"
 WAREHOUSE_NAME = "Sala de Ventas"
 WAREHOUSE_DOCNAME = f"{WAREHOUSE_NAME} - {COMPANY_ABBR}"
+OPERATIONAL_WAREHOUSES = (
+	WAREHOUSE_NAME,
+	"Bodega Principal",
+	"Recepción",
+	"Reparto",
+	"Refrigerados",
+	"Controlados",
+	"Cuarentena",
+	"Rechazados",
+	"Vencidos",
+	"Devoluciones",
+)
 SELLING_PRICE_LIST = "Standard Selling"
 BUYING_PRICE_LIST = "Standard Buying"
 TAX_TEMPLATE_TITLE = "Chile Tax"
@@ -99,23 +111,52 @@ def _disable_erpnext_country_tax_template():
 
 
 def ensure_barriofarma_warehouse():
-	"""Almacen de sala. El name de ERPNext queda ``Sala de Ventas - BF``."""
+	"""Completa las hojas de BF sin cambiar padres ni nombres existentes."""
 	if not frappe.db.exists("Company", COMPANY_NAME):
 		return {"created": False, "warehouse": WAREHOUSE_DOCNAME, "reason": "company_missing"}
-	if frappe.db.exists("Warehouse", WAREHOUSE_DOCNAME):
-		return {"created": False, "warehouse": WAREHOUSE_DOCNAME}
 
-	warehouse = frappe.get_doc(
-		{
-			"doctype": "Warehouse",
-			"warehouse_name": WAREHOUSE_NAME,
-			"company": COMPANY_NAME,
-		}
+	rows = frappe.get_all(
+		"Warehouse",
+		filters={"company": COMPANY_NAME},
+		fields=["name", "is_group", "parent_warehouse", "warehouse_type"],
 	)
-	warehouse.flags.ignore_inventory_account_validation = True
-	warehouse.insert(ignore_permissions=True)
-	frappe.db.commit()
-	return {"created": True, "warehouse": warehouse.name}
+	roots = [r["name"] for r in rows if r["is_group"] and not r["parent_warehouse"]]
+	if len(roots) != 1:
+		frappe.throw("Se requiere una única raíz de almacenes para Barriofarma.")
+
+	by_name = {r["name"]: r for r in rows}
+	missing = []
+	for label in OPERATIONAL_WAREHOUSES:
+		row = by_name.get(f"{label} - {COMPANY_ABBR}")
+		if label == "Recepción" and not row:
+			row = by_name.get(f"Recepcion - {COMPANY_ABBR}")
+		if not row:
+			missing.append((label, None))
+		elif row["is_group"] or row["warehouse_type"] == WAREHOUSE_TYPE_TRANSIT:
+			frappe.throw(f"{row['name']} debe ser una bodega operativa no agrupadora ni de tránsito.")
+
+	if not any(not r["is_group"] and r["warehouse_type"] == WAREHOUSE_TYPE_TRANSIT for r in rows):
+		if any(f"{label} - {COMPANY_ABBR}" in by_name for label in ("Goods In Transit", "Tránsito")):
+			frappe.throw("Revise el tipo del almacén de tránsito de Barriofarma antes de continuar.")
+		ensure_transit_warehouse_type()
+		missing.append(("Goods In Transit", WAREHOUSE_TYPE_TRANSIT))
+
+	for label, warehouse_type in missing:
+		warehouse = frappe.get_doc(
+			{
+				"doctype": "Warehouse",
+				"warehouse_name": label,
+				"company": COMPANY_NAME,
+				"parent_warehouse": roots[0],
+				"is_group": 0,
+				"warehouse_type": warehouse_type,
+			}
+		)
+		warehouse.flags.ignore_inventory_account_validation = True
+		warehouse.insert(ignore_permissions=True)
+	if missing:
+		frappe.db.commit()
+	return {"created": bool(missing), "warehouse": WAREHOUSE_DOCNAME}
 
 
 def ensure_barriofarma_price_lists():
