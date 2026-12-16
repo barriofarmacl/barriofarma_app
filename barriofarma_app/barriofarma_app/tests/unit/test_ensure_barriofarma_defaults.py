@@ -84,22 +84,30 @@ class TestEnsureBarriofarmaDefaults(unittest.TestCase):
 				db.commit.assert_not_called()
 
 	@patch(f"{MODULE}.frappe")
-	def test_warehouse_second_call_does_not_insert(self, mock_frappe):
-		from barriofarma_app.barriofarma_app.utils.setup.ensure_barriofarma_company import (
-			COMPANY_NAME,
-			WAREHOUSE_DOCNAME,
-			ensure_barriofarma_warehouse,
-		)
+	def test_new_company_warehouses_and_second_pass(self, mock_frappe):
+		"""Whiteboard #96: ERPNext ya creó la raíz, Stores y el tránsito estándar."""
+		from barriofarma_app.barriofarma_app.utils.setup import ensure_barriofarma_company as seed
 
-		mock_frappe.db.exists.side_effect = lambda dt, name=None: {
-			("Company", COMPANY_NAME): COMPANY_NAME,
-			("Warehouse", WAREHOUSE_DOCNAME): WAREHOUSE_DOCNAME,
-		}.get((dt, name))
-
-		result = ensure_barriofarma_warehouse()
-
-		self.assertEqual(result, {"created": False, "warehouse": WAREHOUSE_DOCNAME})
+		rows = self._warehouse_tree(mock_frappe)
+		rows.extend([
+			{"name": "Stores - BF"},
+			{"name": "Goods In Transit - BF", "warehouse_type": "Transit"},
+		])
+		result = seed.ensure_barriofarma_warehouse()
+		self.assertEqual(result, {"created": True, "warehouse": "Sala de Ventas - BF"})
+		self.assertEqual({r["name"] for r in rows[3:]}, {
+			"Sala de Ventas - BF", "Bodega Principal - BF", "Recepción - BF", "Reparto - BF",
+			"Refrigerados - BF", "Controlados - BF", "Cuarentena - BF", "Rechazados - BF",
+			"Vencidos - BF", "Devoluciones - BF",
+		})
+		self.assertEqual(len(rows), 13)
+		mock_frappe.db.commit.assert_called_once()
+		mock_frappe.reset_mock()
+		self.assertEqual(seed.ensure_barriofarma_warehouse(), {
+			"created": False, "warehouse": "Sala de Ventas - BF",
+		})
 		mock_frappe.get_doc.assert_not_called()
+		mock_frappe.db.set_value.assert_not_called()
 		mock_frappe.db.commit.assert_not_called()
 
 	@patch(f"{MODULE}.frappe")
@@ -119,36 +127,86 @@ class TestEnsureBarriofarmaDefaults(unittest.TestCase):
 		)
 		mock_frappe.get_doc.assert_not_called()
 
+	def _warehouse_tree(self, mock_frappe):
+		rows = [{"name": "Todos - BF", "is_group": 1, "parent_warehouse": None}]
+		mock_frappe.db.exists.side_effect = lambda dt, name: dt in ("Company", "Warehouse Type")
+
+		def read(dt, filters, fields):
+			self.assertEqual(dt, "Warehouse")
+			self.assertEqual(filters, {"company": "Barriofarma"})
+			return [{key: row.get(key) for key in fields} for row in rows]
+
+		def make_doc(payload):
+			self.assertEqual(payload["doctype"], "Warehouse")
+			self.assertEqual(payload["company"], "Barriofarma")
+			self.assertEqual(payload["parent_warehouse"], "Todos - BF")
+			self.assertFalse(payload["is_group"])
+			doc = MagicMock()
+			doc.name = payload["warehouse_name"] + " - BF"
+
+			def insert(ignore_permissions=False):
+				self.assertTrue(ignore_permissions)
+				self.assertTrue(doc.flags.ignore_inventory_account_validation)
+				self.assertNotIn(doc.name, [r["name"] for r in rows])
+				rows.append(dict(payload, name=doc.name))
+
+			doc.insert.side_effect = insert
+			return doc
+
+		mock_frappe.get_all.side_effect = read
+		mock_frappe.get_doc.side_effect = make_doc
+		return rows
+
 	@patch(f"{MODULE}.frappe")
-	def test_creates_sales_floor_warehouse(self, mock_frappe):
+	def test_partial_warehouse_tree(self, mock_frappe):
+		"""Whiteboard #96: preservar nombres, subgrupos y tránsito localizado."""
+		from barriofarma_app.barriofarma_app.utils.setup import ensure_barriofarma_company as seed
+
+		rows = self._warehouse_tree(mock_frappe)
+		rows.extend([
+			{"name": "Zona - BF", "is_group": 1, "parent_warehouse": "Todos - BF"},
+			{"name": "Sala de Ventas - BF", "parent_warehouse": "Zona - BF"},
+			{"name": "Recepcion - BF"}, {"name": "Bodega - BF"},
+			{"name": "En ruta - BF", "warehouse_type": "Transit"},
+		])
+		with patch.multiple(
+			seed,
+			ensure_barriofarma_global_defaults=MagicMock(),
+			ensure_barriofarma_fiscal_year=MagicMock(),
+			ensure_barriofarma_price_lists=MagicMock(),
+			ensure_barriofarma_chile_tax=MagicMock(),
+		):
+			result = seed.ensure_barriofarma_operational_records()
+		self.assertFalse(result["company"]["created"])
+		self.assertEqual(len(rows[6:]), 8)
+		self.assertIn("Bodega Principal - BF", [r["name"] for r in rows])
+		self.assertNotIn("Recepción - BF", [r["name"] for r in rows])
+		mock_frappe.db.set_value.assert_not_called()
+
+	@patch(f"{MODULE}.frappe")
+	def test_missing_transit(self, mock_frappe):
 		from barriofarma_app.barriofarma_app.utils.setup.ensure_barriofarma_company import (
-			COMPANY_NAME,
-			WAREHOUSE_DOCNAME,
-			WAREHOUSE_NAME,
 			ensure_barriofarma_warehouse,
 		)
 
-		mock_frappe.db.exists.side_effect = lambda dt, name=None: (
-			COMPANY_NAME if dt == "Company" else None
+		rows = self._warehouse_tree(mock_frappe)
+		ensure_barriofarma_warehouse()
+		ensure_barriofarma_warehouse()
+		self.assertEqual(len(rows), 12)
+		self.assertEqual(sum(r.get("warehouse_type") == "Transit" for r in rows), 1)
+
+	@patch(f"{MODULE}.frappe")
+	def test_group_conflict_stops_before_insert(self, mock_frappe):
+		from barriofarma_app.barriofarma_app.utils.setup.ensure_barriofarma_company import (
+			ensure_barriofarma_warehouse,
 		)
-		doc = MagicMock()
-		doc.name = WAREHOUSE_DOCNAME
 
-		def _insert(ignore_permissions=False):
-			self.assertTrue(ignore_permissions)
-			self.assertTrue(doc.flags.ignore_inventory_account_validation)
-
-		doc.insert.side_effect = _insert
-		mock_frappe.get_doc.return_value = doc
-
-		result = ensure_barriofarma_warehouse()
-
-		payload = mock_frappe.get_doc.call_args.args[0]
-		self.assertEqual(payload["warehouse_name"], WAREHOUSE_NAME)
-		self.assertEqual(payload["company"], COMPANY_NAME)
-		doc.insert.assert_called_once_with(ignore_permissions=True)
-		self.assertEqual(result, {"created": True, "warehouse": WAREHOUSE_DOCNAME})
-		mock_frappe.db.commit.assert_called_once()
+		rows = self._warehouse_tree(mock_frappe)
+		rows.append({"name": "Reparto - BF", "is_group": 1, "parent_warehouse": "Todos - BF"})
+		mock_frappe.throw.side_effect = ValueError
+		with self.assertRaises(ValueError):
+			ensure_barriofarma_warehouse()
+		mock_frappe.get_doc.assert_not_called()
 
 	@patch(f"{MODULE}.frappe")
 	def test_price_lists_second_call_does_not_insert(self, mock_frappe):
