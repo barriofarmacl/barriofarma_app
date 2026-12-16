@@ -32,8 +32,8 @@ def _insert_items(prefix):
 
 def check_disposable_site(phase):
 	"""Solo para el sitio desechable de la prueba completa de whiteboard #97."""
-	if frappe.local.site != "test-bf97.localhost":
-		raise RuntimeError("Se requiere test-bf97.localhost")
+	if frappe.local.site != "barriofarma-qa.localhost":
+		raise RuntimeError("Se requiere barriofarma-qa.localhost")
 	check = unittest.TestCase()
 	if phase == "preflight":
 		for dt in ("Price List", "Item", "Item Price", "Company"):
@@ -42,6 +42,28 @@ def check_disposable_site(phase):
 	check.assertEqual(frappe.db.get_single_value("Buying Settings", "buying_price_list"), "Standard Buying")
 	check.assertEqual(frappe.db.get_single_value("Selling Settings", "selling_price_list"), "Standard Selling")
 	check.assertEqual(frappe.db.count("Price List"), 4)
+	for name in ("Standard Buying", "Standard Selling", "Cenabast Compra", "Cenabast Venta"):
+		buying = int(name in ("Standard Buying", "Cenabast Compra"))
+		check.assertEqual(
+			frappe.db.get_value("Price List", name, ["currency", "enabled", "buying", "selling"]),
+			("CLP", 1, buying, 1 - buying),
+			name,
+		)
+	check.assertEqual(frappe.db.get_single_value("Global Defaults", "default_currency"), "CLP")
+	check.assertEqual(frappe.db.get_value("Company", "Barriofarma", "default_currency"), "CLP")
+	leaves = frappe.get_all(
+		"Warehouse", filters={"company": "Barriofarma", "is_group": 0},
+		fields=["name", "warehouse_type", "parent_warehouse"],
+	)
+	root = frappe.db.get_value("Warehouse", {"company": "Barriofarma", "is_group": 1})
+	check.assertTrue(root)
+	expected = {f"{label} - BF" for label in seed.OPERATIONAL_WAREHOUSES}
+	check.assertEqual(len(expected), 10)
+	check.assertTrue(expected <= {row.name for row in leaves if row.parent_warehouse == root})
+	transit = [row for row in leaves if row.warehouse_type == "Transit"]
+	check.assertEqual(len(transit), 1)
+	check.assertNotIn(transit[0].name, expected)
+	check.assertEqual(transit[0].parent_warehouse, root)
 	if phase == "import":
 		check.assertEqual(frappe.db.count("Item Price"), 0)
 		if not frappe.db.exists("UOM", {"enabled": 1}):
