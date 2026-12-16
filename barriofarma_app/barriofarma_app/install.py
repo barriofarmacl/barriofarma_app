@@ -47,7 +47,12 @@ def after_migrate():
 def setup_cenabast_price_lists():
     """Crea Cenabast Compra y Cenabast Venta. El Item Price lo carga operacion."""
     from barriofarma_app.barriofarma_app.utils.domain.cenabast import ensure_cenabast_price_lists
+    from barriofarma_app.barriofarma_app.utils.setup.ensure_barriofarma_company import (
+        ensure_barriofarma_price_lists,
+    )
 
+    # ERPNext adopta la primera lista de cada tipo. La migración controla el commit.
+    ensure_barriofarma_price_lists(commit=False)
     try:
         created = ensure_cenabast_price_lists()
         if created:

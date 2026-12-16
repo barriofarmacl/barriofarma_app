@@ -159,7 +159,7 @@ def ensure_barriofarma_warehouse():
 	return {"created": bool(missing), "warehouse": WAREHOUSE_DOCNAME}
 
 
-def ensure_barriofarma_price_lists():
+def ensure_barriofarma_price_lists(*, commit=True):
 	"""Listas que el codigo ya usa. No pisa un default que el sitio ya tenga."""
 	created = []
 	for name, buying, selling in (
@@ -192,7 +192,7 @@ def ensure_barriofarma_price_lists():
 		frappe.db.set_single_value(doctype, field, value)
 		defaults_set.append(field)
 
-	if created or defaults_set:
+	if commit and (created or defaults_set):
 		frappe.db.commit()
 	return {"created": created, "defaults_set": defaults_set}
 
