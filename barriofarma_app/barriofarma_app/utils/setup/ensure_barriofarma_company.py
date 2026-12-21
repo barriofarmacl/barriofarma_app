@@ -34,9 +34,18 @@ BUYING_PRICE_LIST = "Standard Buying"
 TAX_TEMPLATE_TITLE = "Chile Tax"
 TAX_TEMPLATE_NAME = f"{TAX_TEMPLATE_TITLE} - {COMPANY_ABBR}"
 IVA_ACCOUNT_NAME = "Impuestos por Pagar / IVA a Pagar"
+IVA_CREDITO_ACCOUNT_NAME = "IVA Crédito Fiscal"
+IVA_CREDITO_PARENT_ACCOUNT_NAME = "Cuentas por Cobrar"
 IVA_DESCRIPTION = "IVA 19%"
 IVA_RATE = 19
 WAREHOUSE_TYPE_TRANSIT = "Transit"
+TAX_ACCOUNTS_SPEC = (
+	(IVA_ACCOUNT_NAME, "Tax", "Liability", "Balance Sheet"),
+	("Impuestos por Pagar / Impuesto a la Renta a Pagar", "Tax", "Liability", "Balance Sheet"),
+	(IVA_CREDITO_ACCOUNT_NAME, "Tax", "Asset", "Balance Sheet"),
+	("Cuentas por Cobrar / Anticipo de Impuestos", "Tax", "Asset", "Balance Sheet"),
+	("Gastos en Impuestos", "Tax", "Expense", "Profit and Loss"),
+)
 
 
 def ensure_barriofarma_company():
@@ -353,13 +362,159 @@ def ensure_barriofarma_global_defaults():
 	return {"updated": bool(fields or changes)}
 
 
+def ensure_barriofarma_tax_accounts():
+	"""Crea IVA Crédito Fiscal y tipa las cuentas de impuesto del plan chileno.
+
+	Sin ``account_type='Tax'`` en las hojas, ``tax_account_query`` hace fallback
+	sin filtro y muestra todo el plan de cuentas en Encabezado de Cuenta (#99).
+	"""
+	if not frappe.db.exists("Company", COMPANY_NAME):
+		return {"created": [], "updated": [], "reason": "company_missing"}
+
+	created = []
+	updated = []
+
+	if not frappe.db.get_value(
+		"Account",
+		{"account_name": IVA_CREDITO_ACCOUNT_NAME, "company": COMPANY_NAME},
+		"name",
+	):
+		parent = frappe.db.get_value(
+			"Account",
+			{
+				"account_name": IVA_CREDITO_PARENT_ACCOUNT_NAME,
+				"company": COMPANY_NAME,
+				"is_group": 1,
+			},
+			"name",
+		)
+		if parent:
+			account = frappe.get_doc(
+				{
+					"doctype": "Account",
+					"account_name": IVA_CREDITO_ACCOUNT_NAME,
+					"parent_account": parent,
+					"company": COMPANY_NAME,
+					"is_group": 0,
+					"account_type": "Tax",
+					"root_type": "Asset",
+					"report_type": "Balance Sheet",
+				}
+			)
+			account.insert(ignore_permissions=True)
+			created.append(account.name)
+
+	for account_name, account_type, root_type, report_type in TAX_ACCOUNTS_SPEC:
+		row = frappe.db.get_value(
+			"Account",
+			{"account_name": account_name, "company": COMPANY_NAME},
+			["name", "account_type", "root_type", "report_type"],
+			as_dict=True,
+		)
+		if not row:
+			continue
+		changes = {}
+		if row.get("account_type") != account_type:
+			changes["account_type"] = account_type
+		if row.get("root_type") != root_type:
+			changes["root_type"] = root_type
+		if row.get("report_type") != report_type:
+			changes["report_type"] = report_type
+		if changes:
+			frappe.db.set_value("Account", row["name"], changes)
+			updated.append(row["name"])
+
+	if created or updated:
+		frappe.db.commit()
+	return {"created": created, "updated": updated}
+
+
+def ensure_barriofarma_purchase_tax():
+	"""Plantilla de compra ``Chile Tax - BF`` con IVA Crédito Fiscal 19% (#99)."""
+	if not frappe.db.exists("Company", COMPANY_NAME):
+		return {"created": False, "template": TAX_TEMPLATE_NAME, "reason": "company_missing"}
+
+	account = frappe.db.get_value(
+		"Account",
+		{"account_name": IVA_CREDITO_ACCOUNT_NAME, "company": COMPANY_NAME},
+		"name",
+	)
+	existing = frappe.db.exists("Purchase Taxes and Charges Template", TAX_TEMPLATE_NAME)
+	if existing:
+		return _align_purchase_chile_tax(existing, account)
+
+	if not account:
+		return {
+			"created": False,
+			"template": TAX_TEMPLATE_NAME,
+			"reason": "iva_credito_account_missing",
+		}
+
+	template = frappe.get_doc(
+		{
+			"doctype": "Purchase Taxes and Charges Template",
+			"title": TAX_TEMPLATE_TITLE,
+			"company": COMPANY_NAME,
+			"is_default": 1,
+			"taxes": [_purchase_chile_tax_row(account)],
+		}
+	)
+	template.insert(ignore_permissions=True)
+	frappe.db.commit()
+	return {"created": True, "template": template.name}
+
+
+def _purchase_chile_tax_row(account):
+	return {
+		"charge_type": "On Net Total",
+		"account_head": account,
+		"description": IVA_DESCRIPTION,
+		"rate": IVA_RATE,
+		"included_in_print_rate": 0,
+	}
+
+
+def _purchase_chile_tax_row_matches(row, account):
+	rate = float(row.rate or 0)
+	if row.description != IVA_DESCRIPTION or row.included_in_print_rate or rate != float(IVA_RATE):
+		return False
+	if account and row.account_head != account:
+		return False
+	return True
+
+
+def _align_purchase_chile_tax(name, account):
+	template = frappe.get_doc("Purchase Taxes and Charges Template", name)
+	if template.taxes and _purchase_chile_tax_row_matches(template.taxes[0], account):
+		return {"created": False, "template": template.name}
+	if not account and not template.taxes:
+		return {"created": False, "template": name, "reason": "iva_credito_account_missing"}
+
+	if template.taxes:
+		row = template.taxes[0]
+		if account:
+			row.account_head = account
+		row.charge_type = "On Net Total"
+		row.description = IVA_DESCRIPTION
+		row.rate = IVA_RATE
+		row.included_in_print_rate = 0
+	else:
+		template.append("taxes", _purchase_chile_tax_row(account))
+
+	template.save(ignore_permissions=True)
+	frappe.db.commit()
+	return {"created": False, "updated": True, "template": template.name}
+
+
 def ensure_barriofarma_operational_records():
-	"""Orden: Company, defaults, año fiscal, almacen, listas, plantilla."""
+	"""Orden: Company, defaults, año fiscal, almacen, listas, cuentas IVA, plantillas."""
 	return {
 		"company": ensure_barriofarma_company(),
 		"global_defaults": ensure_barriofarma_global_defaults(),
 		"fiscal_year": ensure_barriofarma_fiscal_year(),
 		"warehouse": ensure_barriofarma_warehouse(),
 		"price_lists": ensure_barriofarma_price_lists(),
+		"tax_accounts": ensure_barriofarma_tax_accounts(),
 		"tax_template": ensure_barriofarma_chile_tax(),
+		"purchase_tax_template": ensure_barriofarma_purchase_tax(),
 	}
