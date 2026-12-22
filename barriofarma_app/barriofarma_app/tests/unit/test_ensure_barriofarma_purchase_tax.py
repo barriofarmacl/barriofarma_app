@@ -105,6 +105,8 @@ class TestEnsureBarriofarmaPurchaseTax(unittest.TestCase):
 
 	@patch(f"{MODULE}.ensure_barriofarma_purchase_tax", return_value={"created": True})
 	@patch(f"{MODULE}.ensure_barriofarma_chile_tax", return_value={"created": False})
+	@patch(f"{MODULE}.ensure_barriofarma_payable_account", return_value={"default_set": False})
+	@patch(f"{MODULE}.ensure_barriofarma_party_types", return_value={"created": []})
 	@patch(f"{MODULE}.ensure_barriofarma_tax_accounts", return_value={"created": [], "updated": []})
 	@patch(f"{MODULE}.ensure_barriofarma_price_lists", return_value={"created": []})
 	@patch(f"{MODULE}.ensure_barriofarma_warehouse", return_value={"created": False})
