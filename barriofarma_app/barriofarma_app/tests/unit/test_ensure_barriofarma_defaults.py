@@ -38,6 +38,8 @@ class TestEnsureBarriofarmaDefaults(unittest.TestCase):
 			ensure_barriofarma_tax_accounts=MagicMock(),
 			ensure_barriofarma_chile_tax=MagicMock(),
 			ensure_barriofarma_purchase_tax=MagicMock(),
+			ensure_barriofarma_party_types=MagicMock(),
+			ensure_barriofarma_payable_account=MagicMock(),
 		):
 			seed.ensure_barriofarma_operational_records()
 			seed.ensure_barriofarma_operational_records()
@@ -179,6 +181,8 @@ class TestEnsureBarriofarmaDefaults(unittest.TestCase):
 			ensure_barriofarma_tax_accounts=MagicMock(),
 			ensure_barriofarma_chile_tax=MagicMock(),
 			ensure_barriofarma_purchase_tax=MagicMock(),
+			ensure_barriofarma_party_types=MagicMock(),
+			ensure_barriofarma_payable_account=MagicMock(),
 		):
 			result = seed.ensure_barriofarma_operational_records()
 		self.assertFalse(result["company"]["created"])

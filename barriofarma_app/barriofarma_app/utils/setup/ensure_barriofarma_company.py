@@ -38,6 +38,14 @@ IVA_CREDITO_ACCOUNT_NAME = "IVA Crédito Fiscal"
 IVA_CREDITO_PARENT_ACCOUNT_NAME = "Cuentas por Cobrar"
 IVA_DESCRIPTION = "IVA 19%"
 IVA_RATE = 19
+PARTY_TYPE_SPEC = (
+	("Customer", "Receivable"),
+	("Supplier", "Payable"),
+	("Employee", "Payable"),
+	("Shareholder", "Payable"),
+)
+PAYABLE_GROUP_ACCOUNT_NAME = "Cuentas por Pagar"
+PAYABLE_ACCOUNT_NAME = "Cuentas por Pagar / Proveedores"
 WAREHOUSE_TYPE_TRANSIT = "Transit"
 TAX_ACCOUNTS_SPEC = (
 	(IVA_ACCOUNT_NAME, "Tax", "Liability", "Balance Sheet"),
@@ -506,6 +514,102 @@ def _align_purchase_chile_tax(name, account):
 	return {"created": False, "updated": True, "template": template.name}
 
 
+def ensure_barriofarma_party_types():
+	"""Siembra los Party Type del wizard ERPNext.
+
+	El DocType es ``in_create`` y de solo lectura: Desk no puede crearlos (#99).
+	Sin ``Supplier`` / ``Payable``, ``get_party_account`` hace ``None.lower()``.
+	"""
+	created = []
+	updated = []
+
+	for party_type, account_type in PARTY_TYPE_SPEC:
+		if not frappe.db.exists("Party Type", party_type):
+			doc = frappe.get_doc(
+				{
+					"doctype": "Party Type",
+					"party_type": party_type,
+					"account_type": account_type,
+				}
+			)
+			doc.insert(ignore_permissions=True)
+			created.append(party_type)
+			continue
+
+		current = frappe.db.get_value("Party Type", party_type, "account_type")
+		if current != account_type:
+			frappe.db.set_value("Party Type", party_type, "account_type", account_type)
+			updated.append(party_type)
+
+	if created or updated:
+		frappe.db.commit()
+	return {"created": created, "updated": updated}
+
+
+def _payable_account_row(account_name, is_group):
+	return frappe.db.get_value(
+		"Account",
+		{
+			"account_name": account_name,
+			"company": COMPANY_NAME,
+			"is_group": is_group,
+		},
+		["name", "account_type", "root_type", "report_type"],
+		as_dict=True,
+	)
+
+
+def ensure_barriofarma_payable_account():
+	"""Tipa la cuenta por pagar del plan chileno y el default de Company (#99).
+
+	No pisa un ``default_payable_account`` ya configurado.
+	"""
+	if not frappe.db.exists("Company", COMPANY_NAME):
+		return {"updated": [], "default_set": False, "reason": "company_missing"}
+
+	updated = []
+	specs = (
+		(PAYABLE_GROUP_ACCOUNT_NAME, 1, None),
+		(PAYABLE_ACCOUNT_NAME, 0, "Payable"),
+	)
+	leaf_name = None
+
+	for account_name, is_group, account_type in specs:
+		row = _payable_account_row(account_name, is_group)
+		if not row:
+			continue
+		if not is_group:
+			leaf_name = row["name"]
+		changes = {}
+		if row.get("root_type") != "Liability":
+			changes["root_type"] = "Liability"
+		if row.get("report_type") != "Balance Sheet":
+			changes["report_type"] = "Balance Sheet"
+		if account_type and row.get("account_type") != account_type:
+			changes["account_type"] = account_type
+		if changes:
+			frappe.db.set_value("Account", row["name"], changes)
+			updated.append(row["name"])
+
+	default_set = False
+	current_default = frappe.db.get_value("Company", COMPANY_NAME, "default_payable_account")
+	if leaf_name and not current_default:
+		frappe.db.set_value(
+			"Company",
+			COMPANY_NAME,
+			{"default_payable_account": leaf_name},
+		)
+		default_set = True
+
+	if updated or default_set:
+		frappe.db.commit()
+	return {
+		"updated": updated,
+		"default_set": default_set,
+		"account": leaf_name,
+	}
+
+
 def ensure_barriofarma_operational_records():
 	"""Orden: Company, defaults, año fiscal, almacen, listas, cuentas IVA, plantillas."""
 	return {
@@ -514,6 +618,8 @@ def ensure_barriofarma_operational_records():
 		"fiscal_year": ensure_barriofarma_fiscal_year(),
 		"warehouse": ensure_barriofarma_warehouse(),
 		"price_lists": ensure_barriofarma_price_lists(),
+		"party_types": ensure_barriofarma_party_types(),
+		"payable_account": ensure_barriofarma_payable_account(),
 		"tax_accounts": ensure_barriofarma_tax_accounts(),
 		"tax_template": ensure_barriofarma_chile_tax(),
 		"purchase_tax_template": ensure_barriofarma_purchase_tax(),
